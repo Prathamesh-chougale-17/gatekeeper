@@ -100,6 +100,122 @@ type DecisionForm = {
 };
 
 const ACTIVE_ROLES: AuthRole[] = ["owner", "admin", "member"];
+const CUSTOM_SELECT_VALUE = "__custom__";
+
+type AccessTargetOption = {
+  label: string;
+  resourceType: string;
+  action: string;
+  method: string;
+  path: string;
+};
+
+const ACCESS_TARGET_OPTIONS: AccessTargetOption[] = [
+  {
+    label: "Member directory",
+    resourceType: "gatekeeper.members",
+    action: "read",
+    method: "GET",
+    path: "/api/v1/users",
+  },
+  {
+    label: "Audit log reads",
+    resourceType: "gatekeeper.audit_logs",
+    action: "read",
+    method: "GET",
+    path: "/api/v1/audit-logs",
+  },
+  {
+    label: "Invitations",
+    resourceType: "gatekeeper.invitations",
+    action: "create",
+    method: "POST",
+    path: "/api/v1/invitations",
+  },
+  {
+    label: "Webhook endpoint list",
+    resourceType: "gatekeeper.webhooks",
+    action: "manage",
+    method: "GET",
+    path: "/api/v1/webhooks",
+  },
+  {
+    label: "Webhook endpoint create",
+    resourceType: "gatekeeper.webhooks",
+    action: "manage",
+    method: "POST",
+    path: "/api/v1/webhooks",
+  },
+  {
+    label: "Webhook endpoint revoke",
+    resourceType: "gatekeeper.webhooks",
+    action: "manage",
+    method: "DELETE",
+    path: "/api/v1/webhooks/endpoint_demo",
+  },
+];
+
+const RESOURCE_TYPE_OPTIONS = Array.from(
+  new Map(
+    ACCESS_TARGET_OPTIONS.map((target) => [
+      target.resourceType,
+      {
+        label: target.label.replace(/ reads?| list| create| revoke/g, ""),
+        value: target.resourceType,
+      },
+    ]),
+  ).values(),
+);
+
+const ALL_ACTION_OPTIONS = Array.from(
+  new Set(ACCESS_TARGET_OPTIONS.map((target) => target.action)),
+).map((value) => ({ label: value, value }));
+
+const getActionOptionsForResource = (resourceType: string) => {
+  const actions = Array.from(
+    new Set(
+      ACCESS_TARGET_OPTIONS.filter(
+        (target) => target.resourceType === resourceType,
+      ).map((target) => target.action),
+    ),
+  );
+
+  return (
+    actions.length > 0 ? actions : ALL_ACTION_OPTIONS.map((a) => a.value)
+  ).map((value) => ({ label: value, value }));
+};
+
+const getTargetForPolicySelection = (resourceType: string, action?: string) =>
+  ACCESS_TARGET_OPTIONS.find(
+    (target) =>
+      target.resourceType === resourceType &&
+      (!action || target.action === action),
+  );
+
+const getRequestOptionValue = (
+  target: Pick<AccessTargetOption, "method" | "path">,
+) => `${target.method} ${target.path}`;
+
+const getRequestSelectValue = (method: string, path: string) => {
+  const value = getRequestOptionValue({ method, path });
+  return ACCESS_TARGET_OPTIONS.some(
+    (target) => getRequestOptionValue(target) === value,
+  )
+    ? value
+    : CUSTOM_SELECT_VALUE;
+};
+
+const getResourceSelectValue = (resourceType: string) =>
+  RESOURCE_TYPE_OPTIONS.some((option) => option.value === resourceType)
+    ? resourceType
+    : CUSTOM_SELECT_VALUE;
+
+const getActionSelectValue = (resourceType: string, action: string) =>
+  getActionOptionsForResource(resourceType).some(
+    (option) => option.value === action,
+  )
+    ? action
+    : CUSTOM_SELECT_VALUE;
 
 const DEMO_ORGANIZATION_ID = "0faef1a3-1a0f-4cf6-96a0-a9382c006f17";
 const DEMO_USER_ID = "4d94bf8f-b3d9-49d2-a737-932b40db673a";
@@ -322,37 +438,40 @@ const formatDateTime = (value: string | null) =>
 const createInitialDecisionForm = (
   viewer: CurrentUserDto,
   policy?: PolicyDto,
-): DecisionForm => ({
-  subjectId: viewer.user.id,
-  subjectRole: viewer.role ?? "member",
-  subjectEmail: viewer.user.email,
-  subjectAttributes: JSON.stringify(
-    {
-      department: "security",
-      clearance: "high",
-    },
-    null,
-    2,
-  ),
-  resourceType: policy?.resourceType ?? "gatekeeper.audit_logs",
-  resourceId: viewer.organization?.id ?? DEMO_ORGANIZATION_ID,
-  resourceOwnerId: "",
-  resourceAttributes: JSON.stringify(
-    {
-      sensitivity: "restricted",
-      environment: "production",
-    },
-    null,
-    2,
-  ),
-  action: policy?.action ?? "read",
-  method: "GET",
-  path:
-    policy?.resourceType === "gatekeeper.webhooks"
-      ? "/api/v1/webhooks"
-      : "/api/v1/audit-logs",
-  contextAttributes: "{}",
-});
+): DecisionForm => {
+  const target =
+    policy && getTargetForPolicySelection(policy.resourceType, policy.action);
+
+  return {
+    subjectId: viewer.user.id,
+    subjectRole: viewer.role ?? "member",
+    subjectEmail: viewer.user.email,
+    subjectAttributes: JSON.stringify(
+      {
+        department: "security",
+        clearance: "high",
+      },
+      null,
+      2,
+    ),
+    resourceType:
+      policy?.resourceType ?? target?.resourceType ?? "gatekeeper.audit_logs",
+    resourceId: viewer.organization?.id ?? DEMO_ORGANIZATION_ID,
+    resourceOwnerId: "",
+    resourceAttributes: JSON.stringify(
+      {
+        sensitivity: "restricted",
+        environment: "production",
+      },
+      null,
+      2,
+    ),
+    action: policy?.action ?? target?.action ?? "read",
+    method: target?.method ?? "GET",
+    path: target?.path ?? "/api/v1/audit-logs",
+    contextAttributes: "{}",
+  };
+};
 
 function StatusPill({
   status,
@@ -573,12 +692,16 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
       ...current,
       resourceType: selectedPolicy.resourceType,
       action: selectedPolicy.action,
+      method:
+        getTargetForPolicySelection(
+          selectedPolicy.resourceType,
+          selectedPolicy.action,
+        )?.method ?? current.method,
       path:
-        selectedPolicy.resourceType === "gatekeeper.webhooks"
-          ? "/api/v1/webhooks"
-          : selectedPolicy.resourceType === "gatekeeper.members"
-            ? "/api/v1/users"
-            : "/api/v1/audit-logs",
+        getTargetForPolicySelection(
+          selectedPolicy.resourceType,
+          selectedPolicy.action,
+        )?.path ?? current.path,
     }));
   }, [selectedPolicy]);
 
@@ -1165,6 +1288,13 @@ function PolicyCreateForm({
   onChange: (form: CreatePolicyInput) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const resourceSelectValue = getResourceSelectValue(form.resourceType);
+  const actionOptions = getActionOptionsForResource(form.resourceType);
+  const actionSelectValue = getActionSelectValue(
+    form.resourceType,
+    form.action,
+  );
+
   return (
     <form
       className="grid gap-4 rounded-xl border border-border bg-background/65 p-4"
@@ -1195,23 +1325,92 @@ function PolicyCreateForm({
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="policy-resource">Resource type</FieldLabel>
-              <Input
-                id="policy-resource"
-                value={form.resourceType}
-                onChange={(event) =>
-                  onChange({ ...form, resourceType: event.target.value })
-                }
-              />
+              <Select
+                value={resourceSelectValue}
+                onValueChange={(value: string | null) => {
+                  if (!value) {
+                    return;
+                  }
+
+                  if (value === CUSTOM_SELECT_VALUE) {
+                    onChange({ ...form, resourceType: "", action: "" });
+                    return;
+                  }
+
+                  const target = getTargetForPolicySelection(value);
+                  onChange({
+                    ...form,
+                    resourceType: value,
+                    action: target?.action ?? form.action,
+                  });
+                }}
+              >
+                <SelectTrigger id="policy-resource">
+                  <SelectValue placeholder="Select resource" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {RESOURCE_TYPE_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {resourceSelectValue === CUSTOM_SELECT_VALUE ? (
+                <Input
+                  aria-label="Custom resource type"
+                  placeholder="gatekeeper.custom_resource"
+                  value={form.resourceType}
+                  onChange={(event) =>
+                    onChange({ ...form, resourceType: event.target.value })
+                  }
+                />
+              ) : null}
             </Field>
             <Field>
               <FieldLabel htmlFor="policy-action">Action</FieldLabel>
-              <Input
-                id="policy-action"
-                value={form.action}
-                onChange={(event) =>
-                  onChange({ ...form, action: event.target.value })
-                }
-              />
+              <Select
+                value={actionSelectValue}
+                onValueChange={(value: string | null) => {
+                  if (!value) {
+                    return;
+                  }
+
+                  if (value === CUSTOM_SELECT_VALUE) {
+                    onChange({ ...form, action: "" });
+                    return;
+                  }
+
+                  onChange({ ...form, action: value });
+                }}
+              >
+                <SelectTrigger id="policy-action">
+                  <SelectValue placeholder="Select action" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {actionOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {actionSelectValue === CUSTOM_SELECT_VALUE ? (
+                <Input
+                  aria-label="Custom action"
+                  placeholder="approve"
+                  value={form.action}
+                  onChange={(event) =>
+                    onChange({ ...form, action: event.target.value })
+                  }
+                />
+              ) : null}
             </Field>
           </div>
         </FieldGroup>
@@ -1465,6 +1664,17 @@ function DecisionLab({
   onChange: (form: DecisionForm) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const resourceSelectValue = getResourceSelectValue(decisionForm.resourceType);
+  const actionOptions = getActionOptionsForResource(decisionForm.resourceType);
+  const actionSelectValue = getActionSelectValue(
+    decisionForm.resourceType,
+    decisionForm.action,
+  );
+  const requestSelectValue = getRequestSelectValue(
+    decisionForm.method,
+    decisionForm.path,
+  );
+
   return (
     <section className={panelClassName}>
       <PanelTitle
@@ -1568,26 +1778,117 @@ function DecisionLab({
             <div className="grid gap-4 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="resource-type">Resource type</FieldLabel>
-                <Input
-                  id="resource-type"
-                  value={decisionForm.resourceType}
-                  onChange={(event) =>
+                <Select
+                  value={resourceSelectValue}
+                  onValueChange={(value: string | null) => {
+                    if (!value) {
+                      return;
+                    }
+
+                    if (value === CUSTOM_SELECT_VALUE) {
+                      onChange({
+                        ...decisionForm,
+                        resourceType: "",
+                        action: "",
+                      });
+                      return;
+                    }
+
+                    const target = getTargetForPolicySelection(value);
                     onChange({
                       ...decisionForm,
-                      resourceType: event.target.value,
-                    })
-                  }
-                />
+                      resourceType: value,
+                      action: target?.action ?? decisionForm.action,
+                      method: target?.method ?? decisionForm.method,
+                      path: target?.path ?? decisionForm.path,
+                    });
+                  }}
+                >
+                  <SelectTrigger id="resource-type">
+                    <SelectValue placeholder="Select resource" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {RESOURCE_TYPE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={CUSTOM_SELECT_VALUE}>
+                        Custom
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {resourceSelectValue === CUSTOM_SELECT_VALUE ? (
+                  <Input
+                    aria-label="Custom decision resource type"
+                    placeholder="gatekeeper.custom_resource"
+                    value={decisionForm.resourceType}
+                    onChange={(event) =>
+                      onChange({
+                        ...decisionForm,
+                        resourceType: event.target.value,
+                      })
+                    }
+                  />
+                ) : null}
               </Field>
               <Field>
                 <FieldLabel htmlFor="decision-action">Action</FieldLabel>
-                <Input
-                  id="decision-action"
-                  value={decisionForm.action}
-                  onChange={(event) =>
-                    onChange({ ...decisionForm, action: event.target.value })
-                  }
-                />
+                <Select
+                  value={actionSelectValue}
+                  onValueChange={(value: string | null) => {
+                    if (!value) {
+                      return;
+                    }
+
+                    if (value === CUSTOM_SELECT_VALUE) {
+                      onChange({ ...decisionForm, action: "" });
+                      return;
+                    }
+
+                    const target = getTargetForPolicySelection(
+                      decisionForm.resourceType,
+                      value,
+                    );
+                    onChange({
+                      ...decisionForm,
+                      action: value,
+                      method: target?.method ?? decisionForm.method,
+                      path: target?.path ?? decisionForm.path,
+                    });
+                  }}
+                >
+                  <SelectTrigger id="decision-action">
+                    <SelectValue placeholder="Select action" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {actionOptions.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={CUSTOM_SELECT_VALUE}>
+                        Custom
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {actionSelectValue === CUSTOM_SELECT_VALUE ? (
+                  <Input
+                    aria-label="Custom decision action"
+                    placeholder="approve"
+                    value={decisionForm.action}
+                    onChange={(event) =>
+                      onChange({
+                        ...decisionForm,
+                        action: event.target.value,
+                      })
+                    }
+                  />
+                ) : null}
               </Field>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -1662,13 +1963,67 @@ function DecisionLab({
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="context-path">Path</FieldLabel>
-                    <Input
-                      id="context-path"
-                      value={decisionForm.path}
-                      onChange={(event) =>
-                        onChange({ ...decisionForm, path: event.target.value })
-                      }
-                    />
+                    <Select
+                      value={requestSelectValue}
+                      onValueChange={(value: string | null) => {
+                        if (!value) {
+                          return;
+                        }
+
+                        if (value === CUSTOM_SELECT_VALUE) {
+                          onChange({ ...decisionForm, path: "" });
+                          return;
+                        }
+
+                        const target = ACCESS_TARGET_OPTIONS.find(
+                          (option) => getRequestOptionValue(option) === value,
+                        );
+
+                        if (!target) {
+                          return;
+                        }
+
+                        onChange({
+                          ...decisionForm,
+                          resourceType: target.resourceType,
+                          action: target.action,
+                          method: target.method,
+                          path: target.path,
+                        });
+                      }}
+                    >
+                      <SelectTrigger id="context-path">
+                        <SelectValue placeholder="Select path" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {ACCESS_TARGET_OPTIONS.map((option) => (
+                            <SelectItem
+                              key={getRequestOptionValue(option)}
+                              value={getRequestOptionValue(option)}
+                            >
+                              {option.method} {option.path}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value={CUSTOM_SELECT_VALUE}>
+                            Custom
+                          </SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    {requestSelectValue === CUSTOM_SELECT_VALUE ? (
+                      <Input
+                        aria-label="Custom request path"
+                        placeholder="/api/v1/custom"
+                        value={decisionForm.path}
+                        onChange={(event) =>
+                          onChange({
+                            ...decisionForm,
+                            path: event.target.value,
+                          })
+                        }
+                      />
+                    ) : null}
                   </Field>
                 </div>
                 <Field>
