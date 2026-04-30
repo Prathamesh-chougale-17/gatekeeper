@@ -50,7 +50,7 @@ describe("guided policy builder", () => {
         action: "read",
       },
       allowedUsers: [
-        { id: " user-1 ", label: "Priya" },
+        { id: " user-1 ", label: "Priya", email: "PRIYA@EXAMPLE.COM" },
         { id: "user-1", label: "Duplicate" },
       ],
       allowedEmails: ["PRIYA@EXAMPLE.COM", "priya@example.com"],
@@ -63,6 +63,9 @@ describe("guided policy builder", () => {
       result.regoSource.match(/lower\(input\.subject\.email\)/g),
     ).toHaveLength(1);
     expect(result.regoSource).toContain('"priya@example.com"');
+    expect(result.summary).toContain(
+      "Priya (priya@example.com, subject id user-1)",
+    );
   });
 
   it("supports resource owner access", () => {

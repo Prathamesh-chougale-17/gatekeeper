@@ -14,6 +14,7 @@ export type GuidedPolicyAttributeCondition = {
 export type GuidedPolicyUser = {
   id: string;
   label?: string | null;
+  email?: string | null;
 };
 
 export type GuidedPolicyInput = {
@@ -72,6 +73,7 @@ const normalizeUsers = (users: GuidedPolicyUser[] | undefined) => {
     .map((user) => ({
       id: user.id.trim(),
       label: user.label?.trim() || null,
+      email: user.email?.trim().toLowerCase() || null,
     }))
     .filter((user) => {
       if (!user.id || seen.has(user.id)) {
@@ -158,6 +160,19 @@ const humanizeTarget = (target: GuidedPolicyInput["target"]) =>
   target.label?.trim() ||
   `${target.resourceType.trim() || "selected resource"} ${target.action.trim() || "action"}`;
 
+const shortenSubjectId = (id: string) =>
+  id.length > 12 ? `${id.slice(0, 8)}...${id.slice(-4)}` : id;
+
+const summarizeUser = (user: GuidedPolicyUser) => {
+  const subjectId = `subject id ${shortenSubjectId(user.id)}`;
+
+  if (!user.label || user.label === user.id) {
+    return subjectId;
+  }
+
+  return `${user.label} (${user.email ? `${user.email}, ` : ""}${subjectId})`;
+};
+
 const summarizeSubjects = ({
   roles,
   users,
@@ -171,7 +186,7 @@ const summarizeSubjects = ({
 }) => {
   const subjects = [
     ...roles,
-    ...users.map((user) => user.label || user.id),
+    ...users.map(summarizeUser),
     ...emails,
     ...(allowResourceOwner ? ["resource owner"] : []),
   ];

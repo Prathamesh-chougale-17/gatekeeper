@@ -357,6 +357,9 @@ const parseListInput = (value: string) =>
 const getMemberDisplayName = (member: OrganizationMemberDto) =>
   member.user.name?.trim() || member.user.email;
 
+const shortenIdentifier = (value: string) =>
+  value.length > 12 ? `${value.slice(0, 8)}...${value.slice(-4)}` : value;
+
 const getBuilderTarget = (builder: PolicyBuilderFormState) => {
   const feature = getFeatureByValue(builder.featureValue);
 
@@ -410,6 +413,7 @@ const buildGuidedInputFromBuilder = ({
     .map((member) => ({
       id: member.user.id,
       label: getMemberDisplayName(member),
+      email: member.user.email,
     }));
   const manualUsers = parseListInput(builder.manualUserIds).map((id) => ({
     id,
@@ -1883,6 +1887,10 @@ function GuidedPolicyComposer({
   const [memberSearch, setMemberSearch] = useState("");
   const feature = getFeatureByValue(builder.featureValue);
   const target = getBuilderTarget(builder);
+  const selectedMemberIds = new Set(builder.selectedMemberIds);
+  const selectedMembers = members.filter((member) =>
+    selectedMemberIds.has(member.user.id),
+  );
   const filteredMembers = members.filter((member) => {
     const needle = memberSearch.trim().toLowerCase();
 
@@ -2165,6 +2173,10 @@ function GuidedPolicyComposer({
               <FieldLabel htmlFor={`${idPrefix}-member-search`}>
                 Organization members
               </FieldLabel>
+              <FieldDescription>
+                Member selections generate subject id rules. Use Emails below
+                for email-based access.
+              </FieldDescription>
               <Input
                 id={`${idPrefix}-member-search`}
                 placeholder="Search by name, email, role, or id"
@@ -2210,6 +2222,9 @@ function GuidedPolicyComposer({
                           <span className="block truncate text-xs text-muted-foreground">
                             {member.user.email}
                           </span>
+                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                            subject id {shortenIdentifier(member.user.id)}
+                          </span>
                         </span>
                         <Badge variant="outline">{member.role}</Badge>
                       </label>
@@ -2218,6 +2233,30 @@ function GuidedPolicyComposer({
                 )}
               </div>
             </Field>
+
+            {selectedMembers.length > 0 ? (
+              <Alert>
+                <UserRoundIcon />
+                <AlertTitle>Decision Lab must match subject id</AlertTitle>
+                <AlertDescription>
+                  <span className="flex flex-col gap-2">
+                    <span>
+                      Changing only email or role will still deny a selected
+                      member rule.
+                    </span>
+                    {selectedMembers.map((member) => (
+                      <code
+                        key={member.user.id}
+                        className="break-all rounded-lg bg-muted px-3 py-2 text-xs"
+                      >
+                        {getMemberDisplayName(member)} | {member.user.email} |
+                        subject id {member.user.id}
+                      </code>
+                    ))}
+                  </span>
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <Field>
