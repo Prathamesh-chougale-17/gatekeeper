@@ -16,10 +16,15 @@ import type {
   AuthRole,
   CreatePolicyInput,
   CurrentUserDto,
+  GuidedPolicyBuildResult,
+  GuidedPolicyInput,
+  GuidedPolicyRequestScope,
+  OrganizationMemberDto,
   PolicyDetailDto,
   PolicyDto,
   PolicyVersionDto,
 } from "@acme/shared";
+import { buildGuidedPolicyRego } from "@acme/shared";
 import {
   Alert,
   AlertDescription,
@@ -28,6 +33,8 @@ import {
   Badge,
   Button,
   CheckCircle2Icon,
+  Checkbox,
+  Code2Icon,
   CopyIcon,
   Empty,
   EmptyDescription,
@@ -40,6 +47,7 @@ import {
   FieldLabel,
   Input,
   KeyRoundIcon,
+  LockKeyholeIcon,
   PlayIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -52,6 +60,7 @@ import {
   ShieldCheckIcon,
   Skeleton,
   Spinner,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -63,12 +72,17 @@ import {
   TabsList,
   TabsTrigger,
   Textarea,
+  ToggleGroup,
+  ToggleGroupItem,
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
   Trash2Icon,
   UploadCloudIcon,
+  UserRoundIcon,
+  UsersIcon,
+  WandSparklesIcon,
   cn,
 } from "@acme/ui";
 
@@ -78,6 +92,7 @@ import {
   useHealthQuery,
   usePoliciesQuery,
   usePolicyDetailQuery,
+  useUsersWorkspaceQuery,
 } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -217,6 +232,242 @@ const getActionSelectValue = (resourceType: string, action: string) =>
     ? action
     : CUSTOM_SELECT_VALUE;
 
+type PolicyComposerMode = "guided" | "advanced";
+
+type PolicyFeatureOption = {
+  value: string;
+  label: string;
+  description: string;
+  resourceType: string;
+  action: string;
+  requests: GuidedPolicyRequestScope[];
+};
+
+type PolicyBuilderFormState = {
+  featureValue: string;
+  customResourceType: string;
+  customAction: string;
+  customMethod: string;
+  customPath: string;
+  coveredRequestValues: string[];
+  allowedRoles: AuthRole[];
+  selectedMemberIds: string[];
+  manualUserIds: string;
+  manualEmails: string;
+  allowResourceOwner: boolean;
+  subjectAttributeKey: string;
+  subjectAttributeValue: string;
+  resourceAttributeKey: string;
+  resourceAttributeValue: string;
+  contextAttributeKey: string;
+  contextAttributeValue: string;
+};
+
+const POLICY_FEATURE_OPTIONS: PolicyFeatureOption[] = [
+  {
+    value: "members-read",
+    label: "Member directory",
+    description: "Workspace member list and profiles",
+    resourceType: "gatekeeper.members",
+    action: "read",
+    requests: [{ method: "GET", path: "/api/v1/users" }],
+  },
+  {
+    value: "audit-logs-read",
+    label: "Audit logs",
+    description: "Organization activity history",
+    resourceType: "gatekeeper.audit_logs",
+    action: "read",
+    requests: [{ method: "GET", path: "/api/v1/audit-logs" }],
+  },
+  {
+    value: "invitations-create",
+    label: "Invitations",
+    description: "Invite new organization members",
+    resourceType: "gatekeeper.invitations",
+    action: "create",
+    requests: [{ method: "POST", path: "/api/v1/invitations" }],
+  },
+  {
+    value: "webhooks-manage",
+    label: "Webhook endpoints",
+    description: "List, create, and revoke webhook endpoints",
+    resourceType: "gatekeeper.webhooks",
+    action: "manage",
+    requests: [
+      { method: "GET", path: "/api/v1/webhooks" },
+      { method: "POST", path: "/api/v1/webhooks" },
+      { method: "DELETE", path: "/api/v1/webhooks/endpoint_demo" },
+    ],
+  },
+];
+
+const CUSTOM_FEATURE_VALUE = "custom-feature";
+
+const getFeatureByTarget = (resourceType: string, action: string) =>
+  POLICY_FEATURE_OPTIONS.find(
+    (feature) =>
+      feature.resourceType === resourceType && feature.action === action,
+  );
+
+const getFeatureByValue = (value: string) =>
+  POLICY_FEATURE_OPTIONS.find((feature) => feature.value === value);
+
+const getRequestValues = (requests: GuidedPolicyRequestScope[]) =>
+  requests.map((request) => getRequestOptionValue(request));
+
+const createBuilderStateForTarget = ({
+  resourceType = "gatekeeper.audit_logs",
+  action = "read",
+  allowedRoles = ["owner", "admin"],
+}: {
+  resourceType?: string;
+  action?: string;
+  allowedRoles?: AuthRole[];
+} = {}): PolicyBuilderFormState => {
+  const feature = getFeatureByTarget(resourceType, action);
+
+  return {
+    featureValue: feature?.value ?? CUSTOM_FEATURE_VALUE,
+    customResourceType: feature ? "" : resourceType,
+    customAction: feature ? "" : action,
+    customMethod: "",
+    customPath: "",
+    coveredRequestValues: feature ? getRequestValues(feature.requests) : [],
+    allowedRoles,
+    selectedMemberIds: [],
+    manualUserIds: "",
+    manualEmails: "",
+    allowResourceOwner: false,
+    subjectAttributeKey: "",
+    subjectAttributeValue: "",
+    resourceAttributeKey: "",
+    resourceAttributeValue: "",
+    contextAttributeKey: "",
+    contextAttributeValue: "",
+  };
+};
+
+const parseListInput = (value: string) =>
+  value
+    .split(/[\n,]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+const getMemberDisplayName = (member: OrganizationMemberDto) =>
+  member.user.name?.trim() || member.user.email;
+
+const getBuilderTarget = (builder: PolicyBuilderFormState) => {
+  const feature = getFeatureByValue(builder.featureValue);
+
+  if (!feature) {
+    const customRequest =
+      builder.customMethod.trim() && builder.customPath.trim()
+        ? [
+            {
+              method: builder.customMethod.trim().toUpperCase(),
+              path: builder.customPath.trim(),
+            },
+          ]
+        : [];
+
+    return {
+      label: builder.customResourceType.trim() || "custom resource",
+      resourceType: builder.customResourceType.trim(),
+      action: builder.customAction.trim(),
+      requests: customRequest,
+      knownRequestCount: 0,
+    };
+  }
+
+  const selectedRequestValues = new Set(builder.coveredRequestValues);
+  const requests = feature.requests.filter((request) =>
+    selectedRequestValues.has(getRequestOptionValue(request)),
+  );
+
+  return {
+    label: feature.label.toLowerCase(),
+    resourceType: feature.resourceType,
+    action: feature.action,
+    requests,
+    knownRequestCount: feature.requests.length,
+  };
+};
+
+const buildGuidedInputFromBuilder = ({
+  builder,
+  members,
+  name,
+}: {
+  builder: PolicyBuilderFormState;
+  members: OrganizationMemberDto[];
+  name: string;
+}): GuidedPolicyInput => {
+  const target = getBuilderTarget(builder);
+  const selectedMemberIds = new Set(builder.selectedMemberIds);
+  const selectedMembers = members
+    .filter((member) => selectedMemberIds.has(member.user.id))
+    .map((member) => ({
+      id: member.user.id,
+      label: getMemberDisplayName(member),
+    }));
+  const manualUsers = parseListInput(builder.manualUserIds).map((id) => ({
+    id,
+    label: id,
+  }));
+  const conditions = [
+    {
+      scope: "subject" as const,
+      key: builder.subjectAttributeKey,
+      value: builder.subjectAttributeValue,
+    },
+    {
+      scope: "resource" as const,
+      key: builder.resourceAttributeKey,
+      value: builder.resourceAttributeValue,
+    },
+    {
+      scope: "context" as const,
+      key: builder.contextAttributeKey,
+      value: builder.contextAttributeValue,
+    },
+  ].filter((condition) => condition.key.trim() && condition.value.trim());
+
+  return {
+    name,
+    target: {
+      label: target.label,
+      resourceType: target.resourceType,
+      action: target.action,
+      requests: target.requests,
+    },
+    allowedRoles: builder.allowedRoles,
+    allowedUsers: [...selectedMembers, ...manualUsers],
+    allowedEmails: parseListInput(builder.manualEmails),
+    allowResourceOwner: builder.allowResourceOwner,
+    conditions,
+  };
+};
+
+const canSaveGuidedPolicy = (
+  builder: PolicyBuilderFormState,
+  generated: GuidedPolicyBuildResult,
+) => {
+  const target = getBuilderTarget(builder);
+
+  return (
+    Boolean(target.resourceType && target.action) &&
+    generated.hasAllowRules &&
+    (target.knownRequestCount === 0 || target.requests.length > 0)
+  );
+};
+
+const isBaselineTarget = (resourceType: string, action: string) =>
+  ACCESS_TARGET_OPTIONS.some(
+    (target) =>
+      target.resourceType === resourceType && target.action === action,
+  );
+
 const DEMO_ORGANIZATION_ID = "0faef1a3-1a0f-4cf6-96a0-a9382c006f17";
 const DEMO_USER_ID = "4d94bf8f-b3d9-49d2-a737-932b40db673a";
 const DEMO_POLICY_A_ID = "45f96164-1e34-4282-a344-bf75216e010a";
@@ -225,41 +476,23 @@ const DEMO_POLICY_B_ID = "6f7a5c91-9b26-4872-92fd-4adf2c95a6a1";
 const DEMO_POLICY_B_VERSION_ID = "96c67232-aedc-42bb-9dbe-61075c91f1b2";
 const DEMO_CLIENT_ID = "c8a9286e-c493-4a62-8905-0c17bd1afc80";
 
-const policyTemplate = `package gatekeeper.policies.audit_readers
-import rego.v1
+const policyTemplate = buildGuidedPolicyRego(
+  buildGuidedInputFromBuilder({
+    builder: createBuilderStateForTarget(),
+    members: [],
+    name: "Audit log readers",
+  }),
+).regoSource;
 
-default allow := false
-
-allow if {
-  input.subject.role == "owner"
-}
-
-allow if {
-  input.subject.role == "admin"
-  input.subject.attributes.department == "security"
-}
-
-reason := "Owners and security admins may read audit logs" if allow
-reason := "Only owners and security admins may read audit logs" if not allow
-`;
-
-const versionTemplate = `package gatekeeper.policies.audit_readers
-import rego.v1
-
-default allow := false
-
-allow if {
-  input.subject.role == "owner"
-}
-
-allow if {
-  input.subject.role == "admin"
-  input.subject.attributes.clearance == "high"
-}
-
-reason := "High clearance administrators may read audit logs" if allow
-reason := "High clearance is required for this action" if not allow
-`;
+const versionTemplate = buildGuidedPolicyRego(
+  buildGuidedInputFromBuilder({
+    builder: createBuilderStateForTarget({
+      allowedRoles: ["owner", "admin", "member"],
+    }),
+    members: [],
+    name: "Audit log readers",
+  }),
+).regoSource;
 
 const panelClassName =
   "rounded-xl border border-border bg-card/88 shadow-sm shadow-foreground/5";
@@ -570,6 +803,7 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
   const healthQuery = useHealthQuery();
   const policiesQuery = usePoliciesQuery(hasPrivilegedAccess);
   const clientsQuery = useAccessClientsQuery(hasPrivilegedAccess);
+  const usersWorkspaceQuery = useUsersWorkspaceQuery(hasPrivilegedAccess);
   const [activeTab, setActiveTab] = useState<AccessTab>("registry");
   const [selectedPolicyId, setSelectedPolicyId] = useState<string | undefined>(
     undefined,
@@ -616,6 +850,10 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
   const liveClients = useMemo(
     () => clientsQuery.data?.items ?? [],
     [clientsQuery.data?.items],
+  );
+  const members = useMemo(
+    () => usersWorkspaceQuery.data?.members ?? [],
+    [usersWorkspaceQuery.data?.members],
   );
   const useDemoClients =
     hasPrivilegedAccess &&
@@ -1038,9 +1276,18 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
               <div className={panelBodyClassName}>
                 {isCreatePolicyOpen ? (
                   <PolicyCreateForm
+                    existingPolicies={livePolicies}
                     form={policyForm}
                     isPending={createPolicyMutation.isPending}
+                    members={members}
+                    membersError={usersWorkspaceQuery.isError}
+                    membersLoading={usersWorkspaceQuery.isPending}
                     onChange={setPolicyForm}
+                    onOpenExistingPolicy={(policyId) => {
+                      setSelectedPolicyId(policyId);
+                      setIsCreatePolicyOpen(false);
+                      setActiveTab("versions");
+                    }}
                     onSubmit={handleCreatePolicy}
                   />
                 ) : null}
@@ -1220,6 +1467,9 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
               isPublishPending={publishVersionMutation.isPending}
               isRollbackPending={rollbackMutation.isPending}
               isVersionPending={createVersionMutation.isPending}
+              members={members}
+              membersError={usersWorkspaceQuery.isError}
+              membersLoading={usersWorkspaceQuery.isPending}
               versionSource={versionSource}
               onPublish={(policyId, versionId) => {
                 setNotice(null);
@@ -1278,164 +1528,975 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
 }
 
 function PolicyCreateForm({
+  existingPolicies,
   form,
   isPending,
+  members,
+  membersError,
+  membersLoading,
   onChange,
+  onOpenExistingPolicy,
   onSubmit,
 }: {
+  existingPolicies: PolicyDto[];
   form: CreatePolicyInput;
   isPending: boolean;
+  members: OrganizationMemberDto[];
+  membersError: boolean;
+  membersLoading: boolean;
   onChange: (form: CreatePolicyInput) => void;
+  onOpenExistingPolicy: (policyId: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const [mode, setMode] = useState<PolicyComposerMode>("guided");
+  const [builder, setBuilder] = useState<PolicyBuilderFormState>(() =>
+    createBuilderStateForTarget({
+      resourceType: form.resourceType,
+      action: form.action,
+    }),
+  );
+  const guidedInput = useMemo(
+    () =>
+      buildGuidedInputFromBuilder({
+        builder,
+        members,
+        name: form.name,
+      }),
+    [builder, form.name, members],
+  );
+  const guidedPolicy = useMemo(
+    () => buildGuidedPolicyRego(guidedInput),
+    [guidedInput],
+  );
+  const guidedTarget = useMemo(() => getBuilderTarget(builder), [builder]);
   const resourceSelectValue = getResourceSelectValue(form.resourceType);
   const actionOptions = getActionOptionsForResource(form.resourceType);
   const actionSelectValue = getActionSelectValue(
     form.resourceType,
     form.action,
   );
+  const effectiveTarget =
+    mode === "guided"
+      ? guidedTarget
+      : {
+          resourceType: form.resourceType,
+          action: form.action,
+        };
+  const duplicatePolicy = existingPolicies.find(
+    (policy) =>
+      policy.resourceType === effectiveTarget.resourceType &&
+      policy.action === effectiveTarget.action,
+  );
+  const guidedCanSave = canSaveGuidedPolicy(builder, guidedPolicy);
+  const submitDisabled =
+    isPending ||
+    Boolean(duplicatePolicy) ||
+    (mode === "guided" && !guidedCanSave);
+
+  useEffect(() => {
+    if (mode !== "guided") {
+      return;
+    }
+
+    if (
+      form.resourceType === guidedTarget.resourceType &&
+      form.action === guidedTarget.action &&
+      form.regoSource === guidedPolicy.regoSource
+    ) {
+      return;
+    }
+
+    onChange({
+      ...form,
+      resourceType: guidedTarget.resourceType,
+      action: guidedTarget.action,
+      regoSource: guidedPolicy.regoSource,
+    });
+  }, [
+    form,
+    guidedPolicy.regoSource,
+    guidedTarget.action,
+    guidedTarget.resourceType,
+    mode,
+    onChange,
+  ]);
 
   return (
     <form
       className="grid gap-4 rounded-xl border border-border bg-background/65 p-4"
-      onSubmit={onSubmit}
+      onSubmit={(event) => {
+        if (submitDisabled) {
+          event.preventDefault();
+          return;
+        }
+
+        onSubmit(event);
+      }}
     >
-      <div className="grid gap-4 lg:grid-cols-2">
-        <FieldGroup className="gap-4">
-          <Field>
-            <FieldLabel htmlFor="policy-name">Name</FieldLabel>
-            <Input
-              id="policy-name"
-              value={form.name}
-              onChange={(event) =>
-                onChange({ ...form, name: event.target.value })
-              }
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="policy-description">Description</FieldLabel>
-            <Input
-              id="policy-description"
-              value={form.description ?? ""}
-              onChange={(event) =>
-                onChange({ ...form, description: event.target.value })
-              }
-            />
-          </Field>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(22rem,0.45fr)]">
+        <div className="flex flex-col gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
-              <FieldLabel htmlFor="policy-resource">Resource type</FieldLabel>
-              <Select
-                value={resourceSelectValue}
-                onValueChange={(value: string | null) => {
-                  if (!value) {
-                    return;
-                  }
-
-                  if (value === CUSTOM_SELECT_VALUE) {
-                    onChange({ ...form, resourceType: "", action: "" });
-                    return;
-                  }
-
-                  const target = getTargetForPolicySelection(value);
-                  onChange({
-                    ...form,
-                    resourceType: value,
-                    action: target?.action ?? form.action,
-                  });
-                }}
-              >
-                <SelectTrigger id="policy-resource">
-                  <SelectValue placeholder="Select resource" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {RESOURCE_TYPE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                    <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              {resourceSelectValue === CUSTOM_SELECT_VALUE ? (
-                <Input
-                  aria-label="Custom resource type"
-                  placeholder="gatekeeper.custom_resource"
-                  value={form.resourceType}
-                  onChange={(event) =>
-                    onChange({ ...form, resourceType: event.target.value })
-                  }
-                />
-              ) : null}
+              <FieldLabel htmlFor="policy-name">Name</FieldLabel>
+              <Input
+                id="policy-name"
+                value={form.name}
+                onChange={(event) =>
+                  onChange({ ...form, name: event.target.value })
+                }
+              />
             </Field>
             <Field>
-              <FieldLabel htmlFor="policy-action">Action</FieldLabel>
-              <Select
-                value={actionSelectValue}
-                onValueChange={(value: string | null) => {
-                  if (!value) {
-                    return;
-                  }
-
-                  if (value === CUSTOM_SELECT_VALUE) {
-                    onChange({ ...form, action: "" });
-                    return;
-                  }
-
-                  onChange({ ...form, action: value });
-                }}
-              >
-                <SelectTrigger id="policy-action">
-                  <SelectValue placeholder="Select action" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {actionOptions.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                    <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              {actionSelectValue === CUSTOM_SELECT_VALUE ? (
-                <Input
-                  aria-label="Custom action"
-                  placeholder="approve"
-                  value={form.action}
-                  onChange={(event) =>
-                    onChange({ ...form, action: event.target.value })
-                  }
-                />
-              ) : null}
+              <FieldLabel htmlFor="policy-description">Description</FieldLabel>
+              <Input
+                id="policy-description"
+                value={form.description ?? ""}
+                onChange={(event) =>
+                  onChange({ ...form, description: event.target.value })
+                }
+              />
             </Field>
           </div>
-        </FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="policy-rego">Initial Rego module</FieldLabel>
-          <FieldDescription>
-            Package must start with gatekeeper.policies and expose allow.
-          </FieldDescription>
-          <Textarea
-            id="policy-rego"
-            className="min-h-72 font-mono text-xs leading-5"
-            value={form.regoSource}
-            onChange={(event) =>
-              onChange({ ...form, regoSource: event.target.value })
-            }
-          />
-        </Field>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/70 p-3">
+            <div>
+              <p className={titleClassName}>Authoring mode</p>
+              <p className={copyClassName}>
+                Generate safe Rego from selections, or edit the module directly.
+              </p>
+            </div>
+            <ToggleGroup
+              value={[mode]}
+              onValueChange={(values) => {
+                const nextMode = values.at(-1);
+
+                if (nextMode === "guided" || nextMode === "advanced") {
+                  setMode(nextMode);
+                }
+              }}
+              variant="outline"
+              size="sm"
+            >
+              <ToggleGroupItem value="guided">
+                <WandSparklesIcon data-icon="inline-start" />
+                Guided
+              </ToggleGroupItem>
+              <ToggleGroupItem value="advanced">
+                <Code2Icon data-icon="inline-start" />
+                Raw Rego
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+
+          {mode === "guided" ? (
+            <GuidedPolicyComposer
+              builder={builder}
+              generatedPolicy={guidedPolicy}
+              idPrefix="create-policy"
+              isTargetLocked={false}
+              members={members}
+              membersError={membersError}
+              membersLoading={membersLoading}
+              onBuilderChange={setBuilder}
+            />
+          ) : (
+            <AdvancedPolicyFields
+              actionOptions={actionOptions}
+              actionSelectValue={actionSelectValue}
+              form={form}
+              resourceSelectValue={resourceSelectValue}
+              onChange={onChange}
+            />
+          )}
+        </div>
+
+        <PolicyComposerPreview
+          duplicatePolicy={duplicatePolicy}
+          generatedPolicy={guidedPolicy}
+          isBaselineTarget={isBaselineTarget(
+            effectiveTarget.resourceType,
+            effectiveTarget.action,
+          )}
+          mode={mode}
+          regoSource={form.regoSource}
+          targetAction={effectiveTarget.action}
+          targetResourceType={effectiveTarget.resourceType}
+          onOpenExistingPolicy={onOpenExistingPolicy}
+        />
       </div>
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="submit" disabled={isPending}>
+        <Button type="submit" disabled={submitDisabled}>
           {isPending ? <Spinner data-icon="inline-start" /> : null}
           Create policy
         </Button>
       </div>
     </form>
+  );
+}
+
+function AdvancedPolicyFields({
+  actionOptions,
+  actionSelectValue,
+  form,
+  resourceSelectValue,
+  onChange,
+}: {
+  actionOptions: { label: string; value: string }[];
+  actionSelectValue: string;
+  form: CreatePolicyInput;
+  resourceSelectValue: string;
+  onChange: (form: CreatePolicyInput) => void;
+}) {
+  return (
+    <div className="grid gap-4 rounded-xl border border-border bg-background/70 p-4">
+      <div>
+        <p className={titleClassName}>Raw Rego policy</p>
+        <p className={copyClassName}>
+          Keep the package under gatekeeper.policies and expose an allow rule.
+        </p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="policy-resource">Resource type</FieldLabel>
+          <Select
+            value={resourceSelectValue}
+            onValueChange={(value: string | null) => {
+              if (!value) {
+                return;
+              }
+
+              if (value === CUSTOM_SELECT_VALUE) {
+                onChange({ ...form, resourceType: "", action: "" });
+                return;
+              }
+
+              const target = getTargetForPolicySelection(value);
+              onChange({
+                ...form,
+                resourceType: value,
+                action: target?.action ?? form.action,
+              });
+            }}
+          >
+            <SelectTrigger id="policy-resource">
+              <SelectValue placeholder="Select resource" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {RESOURCE_TYPE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {resourceSelectValue === CUSTOM_SELECT_VALUE ? (
+            <Input
+              aria-label="Custom resource type"
+              placeholder="gatekeeper.custom_resource"
+              value={form.resourceType}
+              onChange={(event) =>
+                onChange({ ...form, resourceType: event.target.value })
+              }
+            />
+          ) : null}
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="policy-action">Action</FieldLabel>
+          <Select
+            value={actionSelectValue}
+            onValueChange={(value: string | null) => {
+              if (!value) {
+                return;
+              }
+
+              if (value === CUSTOM_SELECT_VALUE) {
+                onChange({ ...form, action: "" });
+                return;
+              }
+
+              onChange({ ...form, action: value });
+            }}
+          >
+            <SelectTrigger id="policy-action">
+              <SelectValue placeholder="Select action" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {actionOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={CUSTOM_SELECT_VALUE}>Custom</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {actionSelectValue === CUSTOM_SELECT_VALUE ? (
+            <Input
+              aria-label="Custom action"
+              placeholder="approve"
+              value={form.action}
+              onChange={(event) =>
+                onChange({ ...form, action: event.target.value })
+              }
+            />
+          ) : null}
+        </Field>
+      </div>
+      <Field>
+        <FieldLabel htmlFor="policy-rego">Initial Rego module</FieldLabel>
+        <Textarea
+          id="policy-rego"
+          className="min-h-72 font-mono text-xs leading-5"
+          value={form.regoSource}
+          onChange={(event) =>
+            onChange({ ...form, regoSource: event.target.value })
+          }
+        />
+      </Field>
+    </div>
+  );
+}
+
+function GuidedPolicyComposer({
+  builder,
+  generatedPolicy,
+  idPrefix,
+  isTargetLocked,
+  members,
+  membersError,
+  membersLoading,
+  onBuilderChange,
+}: {
+  builder: PolicyBuilderFormState;
+  generatedPolicy: GuidedPolicyBuildResult;
+  idPrefix: string;
+  isTargetLocked: boolean;
+  members: OrganizationMemberDto[];
+  membersError: boolean;
+  membersLoading: boolean;
+  onBuilderChange: (builder: PolicyBuilderFormState) => void;
+}) {
+  const [memberSearch, setMemberSearch] = useState("");
+  const feature = getFeatureByValue(builder.featureValue);
+  const target = getBuilderTarget(builder);
+  const filteredMembers = members.filter((member) => {
+    const needle = memberSearch.trim().toLowerCase();
+
+    if (!needle) {
+      return true;
+    }
+
+    return [
+      getMemberDisplayName(member),
+      member.user.email,
+      member.role,
+      member.user.id,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(needle);
+  });
+
+  const updateBuilder = (patch: Partial<PolicyBuilderFormState>) => {
+    onBuilderChange({ ...builder, ...patch });
+  };
+  const toggleRole = (role: AuthRole, checked: boolean) => {
+    updateBuilder({
+      allowedRoles: checked
+        ? [...builder.allowedRoles, role].filter(
+            (candidate, index, roles) => roles.indexOf(candidate) === index,
+          )
+        : builder.allowedRoles.filter((candidate) => candidate !== role),
+    });
+  };
+  const toggleMember = (memberId: string, checked: boolean) => {
+    updateBuilder({
+      selectedMemberIds: checked
+        ? [...builder.selectedMemberIds, memberId].filter(
+            (candidate, index, ids) => ids.indexOf(candidate) === index,
+          )
+        : builder.selectedMemberIds.filter(
+            (candidate) => candidate !== memberId,
+          ),
+    });
+  };
+  const updateFeature = (value: string) => {
+    const selectedFeature = getFeatureByValue(value);
+
+    onBuilderChange({
+      ...builder,
+      featureValue: value,
+      customResourceType: selectedFeature ? "" : builder.customResourceType,
+      customAction: selectedFeature ? "" : builder.customAction,
+      coveredRequestValues: selectedFeature
+        ? getRequestValues(selectedFeature.requests)
+        : [],
+    });
+  };
+  const toggleCoveredRequest = (
+    request: GuidedPolicyRequestScope,
+    checked: boolean,
+  ) => {
+    const requestValue = getRequestOptionValue(request);
+
+    updateBuilder({
+      coveredRequestValues: checked
+        ? [...builder.coveredRequestValues, requestValue].filter(
+            (candidate, index, values) => values.indexOf(candidate) === index,
+          )
+        : builder.coveredRequestValues.filter(
+            (candidate) => candidate !== requestValue,
+          ),
+    });
+  };
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-card/70">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4">
+        <div>
+          <p className={titleClassName}>Guided allow-list builder</p>
+          <p className={copyClassName}>
+            Gatekeeper denies by default until one selected allow rule matches.
+          </p>
+        </div>
+        <Badge variant={generatedPolicy.hasAllowRules ? "default" : "outline"}>
+          Default deny
+        </Badge>
+      </div>
+
+      <div className="grid gap-4 p-4 2xl:grid-cols-[minmax(22rem,0.82fr)_minmax(24rem,1fr)]">
+        <FieldGroup className="gap-4">
+          <div className="grid gap-4 rounded-xl border border-border bg-background/60 p-4">
+            <div className="flex items-start gap-3">
+              <LockKeyholeIcon className="mt-0.5 text-muted-foreground" />
+              <div>
+                <p className={titleClassName}>Protected feature</p>
+                <p className={copyClassName}>
+                  The policy is matched by resource type and action.
+                </p>
+              </div>
+            </div>
+
+            {isTargetLocked ? (
+              <div className="grid gap-2">
+                <code className="break-all rounded-lg bg-muted px-3 py-2 text-xs">
+                  {target.resourceType}/{target.action}
+                </code>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Version drafts inherit the selected policy target.
+                </p>
+              </div>
+            ) : (
+              <Field>
+                <FieldLabel htmlFor={`${idPrefix}-feature`}>Feature</FieldLabel>
+                <Select
+                  value={builder.featureValue}
+                  onValueChange={(value: string | null) => {
+                    if (value) {
+                      updateFeature(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger id={`${idPrefix}-feature`}>
+                    <SelectValue placeholder="Select feature" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {POLICY_FEATURE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={CUSTOM_FEATURE_VALUE}>
+                        Custom
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
+
+            {builder.featureValue === CUSTOM_FEATURE_VALUE ? (
+              <div className="grid gap-4">
+                {!isTargetLocked ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor={`${idPrefix}-custom-resource`}>
+                        Resource type
+                      </FieldLabel>
+                      <Input
+                        id={`${idPrefix}-custom-resource`}
+                        placeholder="gatekeeper.custom_resource"
+                        value={builder.customResourceType}
+                        onChange={(event) =>
+                          updateBuilder({
+                            customResourceType: event.target.value,
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor={`${idPrefix}-custom-action`}>
+                        Action
+                      </FieldLabel>
+                      <Input
+                        id={`${idPrefix}-custom-action`}
+                        placeholder="approve"
+                        value={builder.customAction}
+                        onChange={(event) =>
+                          updateBuilder({ customAction: event.target.value })
+                        }
+                      />
+                    </Field>
+                  </div>
+                ) : null}
+                <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-custom-method`}>
+                      Method
+                    </FieldLabel>
+                    <Input
+                      id={`${idPrefix}-custom-method`}
+                      placeholder="GET"
+                      value={builder.customMethod}
+                      onChange={(event) =>
+                        updateBuilder({ customMethod: event.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-custom-path`}>
+                      Path
+                    </FieldLabel>
+                    <Input
+                      id={`${idPrefix}-custom-path`}
+                      placeholder="/api/v1/custom"
+                      value={builder.customPath}
+                      onChange={(event) =>
+                        updateBuilder({ customPath: event.target.value })
+                      }
+                    />
+                  </Field>
+                </div>
+              </div>
+            ) : null}
+
+            {feature?.requests.length ? (
+              <Field>
+                <FieldLabel>Path coverage</FieldLabel>
+                <FieldDescription>
+                  {feature.value === "webhooks-manage"
+                    ? "Webhook management shares one policy across list, create, and revoke routes."
+                    : "The generated Rego checks this request path before allowing access."}
+                </FieldDescription>
+                <div className="grid gap-2">
+                  {feature.requests.map((request) => {
+                    const requestValue = getRequestOptionValue(request);
+
+                    return (
+                      <label
+                        key={requestValue}
+                        className="flex cursor-pointer items-center gap-3 rounded-lg border border-border bg-background/80 px-3 py-2 text-sm transition-colors hover:bg-muted/40"
+                      >
+                        <Checkbox
+                          checked={builder.coveredRequestValues.includes(
+                            requestValue,
+                          )}
+                          onCheckedChange={(checked) =>
+                            toggleCoveredRequest(request, checked)
+                          }
+                        />
+                        <code className="min-w-0 break-all text-xs">
+                          {requestValue}
+                        </code>
+                      </label>
+                    );
+                  })}
+                </div>
+              </Field>
+            ) : null}
+
+            {target.knownRequestCount > 0 && target.requests.length === 0 ? (
+              <Alert variant="destructive">
+                <AlertTriangleIcon />
+                <AlertTitle>No request path selected</AlertTitle>
+                <AlertDescription>
+                  Choose at least one covered path before saving this guided
+                  policy.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+          </div>
+
+          <div className="grid gap-4 rounded-xl border border-border bg-background/60 p-4">
+            <div className="flex items-start gap-3">
+              <UsersIcon className="mt-0.5 text-muted-foreground" />
+              <div>
+                <p className={titleClassName}>Allowed subjects</p>
+                <p className={copyClassName}>
+                  Pick roles, named users, emails, or resource ownership.
+                </p>
+              </div>
+            </div>
+
+            <Field>
+              <FieldLabel>Roles</FieldLabel>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {ACTIVE_ROLES.map((role) => (
+                  <label
+                    key={role}
+                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-border bg-background/80 px-3 py-2 text-sm capitalize transition-colors hover:bg-muted/40"
+                  >
+                    <Checkbox
+                      checked={builder.allowedRoles.includes(role)}
+                      onCheckedChange={(checked) => toggleRole(role, checked)}
+                    />
+                    {role}
+                  </label>
+                ))}
+              </div>
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor={`${idPrefix}-member-search`}>
+                Organization members
+              </FieldLabel>
+              <Input
+                id={`${idPrefix}-member-search`}
+                placeholder="Search by name, email, role, or id"
+                value={memberSearch}
+                onChange={(event) => setMemberSearch(event.target.value)}
+              />
+              <div className="max-h-56 overflow-auto rounded-xl border border-border bg-background/80">
+                {membersLoading ? (
+                  <div className="grid gap-2 p-3">
+                    {Array.from({ length: 3 }).map((_, index) => (
+                      <Skeleton key={index} className="h-12 w-full" />
+                    ))}
+                  </div>
+                ) : membersError ? (
+                  <div className="p-3 text-sm leading-6 text-muted-foreground">
+                    Member picker is unavailable. Manual user IDs and emails
+                    still work.
+                  </div>
+                ) : filteredMembers.length === 0 ? (
+                  <div className="p-3 text-sm leading-6 text-muted-foreground">
+                    No members match this search.
+                  </div>
+                ) : (
+                  <div className="grid gap-1 p-1.5">
+                    {filteredMembers.map((member) => (
+                      <label
+                        key={member.id}
+                        className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm transition-colors hover:bg-muted/45"
+                      >
+                        <Checkbox
+                          checked={builder.selectedMemberIds.includes(
+                            member.user.id,
+                          )}
+                          onCheckedChange={(checked) =>
+                            toggleMember(member.user.id, checked)
+                          }
+                        />
+                        <UserRoundIcon className="text-muted-foreground" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium text-foreground">
+                            {getMemberDisplayName(member)}
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {member.user.email}
+                          </span>
+                        </span>
+                        <Badge variant="outline">{member.role}</Badge>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Field>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor={`${idPrefix}-manual-users`}>
+                  User IDs
+                </FieldLabel>
+                <FieldDescription>
+                  Paste one per line or comma-separated.
+                </FieldDescription>
+                <Textarea
+                  id={`${idPrefix}-manual-users`}
+                  className="min-h-24 font-mono text-xs leading-5"
+                  value={builder.manualUserIds}
+                  onChange={(event) =>
+                    updateBuilder({ manualUserIds: event.target.value })
+                  }
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${idPrefix}-manual-emails`}>
+                  Emails
+                </FieldLabel>
+                <FieldDescription>
+                  Emails are normalized to lowercase.
+                </FieldDescription>
+                <Textarea
+                  id={`${idPrefix}-manual-emails`}
+                  className="min-h-24 font-mono text-xs leading-5"
+                  value={builder.manualEmails}
+                  onChange={(event) =>
+                    updateBuilder({ manualEmails: event.target.value })
+                  }
+                />
+              </Field>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-background/80 px-3 py-3">
+              <div>
+                <p className="text-sm font-medium text-foreground">
+                  Allow resource owner
+                </p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Matches when subject id equals resource owner id.
+                </p>
+              </div>
+              <Switch
+                checked={builder.allowResourceOwner}
+                onCheckedChange={(checked) =>
+                  updateBuilder({ allowResourceOwner: checked })
+                }
+              />
+            </div>
+          </div>
+        </FieldGroup>
+
+        <div className="grid gap-4 rounded-xl border border-border bg-background/60 p-4">
+          <div className="flex items-start gap-3">
+            <Code2Icon className="mt-0.5 text-muted-foreground" />
+            <div>
+              <p className={titleClassName}>Optional constraints</p>
+              <p className={copyClassName}>
+                Attribute checks are best for Decision API and service-client
+                requests unless route enrichment supplies these fields.
+              </p>
+            </div>
+          </div>
+
+          <PolicyConditionFields
+            idPrefix={idPrefix}
+            builder={builder}
+            onChange={updateBuilder}
+          />
+
+          <div className="rounded-xl border border-border bg-background/80 p-4">
+            <p className={metricLabelClassName}>Policy sentence</p>
+            <p className="mt-2 text-sm leading-6 text-foreground">
+              {generatedPolicy.summary}
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PolicyConditionFields({
+  builder,
+  idPrefix,
+  onChange,
+}: {
+  builder: PolicyBuilderFormState;
+  idPrefix: string;
+  onChange: (patch: Partial<PolicyBuilderFormState>) => void;
+}) {
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-subject-attribute-key`}>
+            Subject attribute
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-subject-attribute-key`}
+            placeholder="department"
+            value={builder.subjectAttributeKey}
+            onChange={(event) =>
+              onChange({ subjectAttributeKey: event.target.value })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-subject-attribute-value`}>
+            Required value
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-subject-attribute-value`}
+            placeholder="security"
+            value={builder.subjectAttributeValue}
+            onChange={(event) =>
+              onChange({ subjectAttributeValue: event.target.value })
+            }
+          />
+        </Field>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-resource-attribute-key`}>
+            Resource attribute
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-resource-attribute-key`}
+            placeholder="environment"
+            value={builder.resourceAttributeKey}
+            onChange={(event) =>
+              onChange({ resourceAttributeKey: event.target.value })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-resource-attribute-value`}>
+            Required value
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-resource-attribute-value`}
+            placeholder="production"
+            value={builder.resourceAttributeValue}
+            onChange={(event) =>
+              onChange({ resourceAttributeValue: event.target.value })
+            }
+          />
+        </Field>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-context-attribute-key`}>
+            Context attribute
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-context-attribute-key`}
+            placeholder="risk"
+            value={builder.contextAttributeKey}
+            onChange={(event) =>
+              onChange({ contextAttributeKey: event.target.value })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-context-attribute-value`}>
+            Required value
+          </FieldLabel>
+          <Input
+            id={`${idPrefix}-context-attribute-value`}
+            placeholder="low"
+            value={builder.contextAttributeValue}
+            onChange={(event) =>
+              onChange({ contextAttributeValue: event.target.value })
+            }
+          />
+        </Field>
+      </div>
+    </div>
+  );
+}
+
+function PolicyComposerPreview({
+  duplicatePolicy,
+  generatedPolicy,
+  isBaselineTarget,
+  mode,
+  regoSource,
+  targetAction,
+  targetResourceType,
+  onOpenExistingPolicy,
+}: {
+  duplicatePolicy?: PolicyDto | undefined;
+  generatedPolicy: GuidedPolicyBuildResult;
+  isBaselineTarget: boolean;
+  mode: PolicyComposerMode;
+  regoSource: string;
+  targetAction: string;
+  targetResourceType: string;
+  onOpenExistingPolicy?: (policyId: string) => void;
+}) {
+  const source = mode === "guided" ? generatedPolicy.regoSource : regoSource;
+
+  return (
+    <aside className="flex flex-col gap-3 rounded-xl border border-border bg-card/75 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className={titleClassName}>Live Rego preview</p>
+          <p className={copyClassName}>
+            This is the exact policy source sent to the API.
+          </p>
+        </div>
+        <Badge variant="outline">
+          {mode === "guided" ? "generated" : "raw"}
+        </Badge>
+      </div>
+
+      <div className="grid gap-2">
+        <code className="break-all rounded-lg bg-muted px-3 py-2 text-xs">
+          {targetResourceType || "resource"}/{targetAction || "action"}
+        </code>
+        {mode === "guided" ? (
+          <code className="break-all rounded-lg bg-muted px-3 py-2 text-xs">
+            {generatedPolicy.packageName}
+          </code>
+        ) : null}
+      </div>
+
+      {duplicatePolicy ? (
+        <Alert variant="destructive">
+          <AlertTriangleIcon />
+          <AlertTitle>Policy already exists</AlertTitle>
+          <AlertDescription>
+            <span className="flex flex-col gap-3">
+              <span>
+                {duplicatePolicy.name} already owns this resource and action.
+                Open it and create a new version instead.
+              </span>
+              {onOpenExistingPolicy ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-fit"
+                  onClick={() => onOpenExistingPolicy(duplicatePolicy.id)}
+                >
+                  Open existing policy
+                </Button>
+              ) : null}
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : isBaselineTarget ? (
+        <Alert>
+          <AlertTriangleIcon />
+          <AlertTitle>Publishing replaces baseline behavior</AlertTitle>
+          <AlertDescription>
+            Once published, this policy becomes the source of truth for this
+            resource and action instead of the built-in RBAC baseline.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {mode === "guided" && !generatedPolicy.hasAllowRules ? (
+        <Alert variant="destructive">
+          <AlertTriangleIcon />
+          <AlertTitle>No allow subject selected</AlertTitle>
+          <AlertDescription>
+            Choose at least one role, member, email, user id, or resource owner
+            before saving.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <pre className="max-h-[38rem] overflow-auto rounded-lg border border-border bg-slate-950 p-4 font-mono text-xs leading-6 text-slate-100">
+        {source}
+      </pre>
+    </aside>
   );
 }
 
@@ -1447,6 +2508,9 @@ function PolicyDetailPanel({
   isPublishPending,
   isRollbackPending,
   isVersionPending,
+  members,
+  membersError,
+  membersLoading,
   versionSource,
   onPublish,
   onRollback,
@@ -1460,12 +2524,77 @@ function PolicyDetailPanel({
   isPublishPending: boolean;
   isRollbackPending: boolean;
   isVersionPending: boolean;
+  members: OrganizationMemberDto[];
+  membersError: boolean;
+  membersLoading: boolean;
   versionSource: string;
   onPublish: (policyId: string, versionId: string) => void;
   onRollback: (policyId: string) => void;
   onVersionSourceChange: (value: string) => void;
   onVersionSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const [versionMode, setVersionMode] = useState<PolicyComposerMode>("guided");
+  const [draftBuilder, setDraftBuilder] = useState<PolicyBuilderFormState>(() =>
+    createBuilderStateForTarget(),
+  );
+  const detailPolicyId = detail?.policy.id;
+  const detailPolicyName = detail?.policy.name;
+  const detailPolicyResourceType = detail?.policy.resourceType;
+  const detailPolicyAction = detail?.policy.action;
+  const hasDetail = Boolean(detail);
+  const draftGuidedInput = useMemo(
+    () =>
+      buildGuidedInputFromBuilder({
+        builder: draftBuilder,
+        members,
+        name: detailPolicyName ?? "Policy draft",
+      }),
+    [detailPolicyName, draftBuilder, members],
+  );
+  const draftGuidedPolicy = useMemo(
+    () => buildGuidedPolicyRego(draftGuidedInput),
+    [draftGuidedInput],
+  );
+  const draftTarget = useMemo(
+    () => getBuilderTarget(draftBuilder),
+    [draftBuilder],
+  );
+  const draftCanSave = canSaveGuidedPolicy(draftBuilder, draftGuidedPolicy);
+  const draftSubmitDisabled =
+    isDemo || isVersionPending || (versionMode === "guided" && !draftCanSave);
+
+  useEffect(() => {
+    if (!detailPolicyResourceType || !detailPolicyAction) {
+      return;
+    }
+
+    setVersionMode("guided");
+    setDraftBuilder(
+      createBuilderStateForTarget({
+        resourceType: detailPolicyResourceType,
+        action: detailPolicyAction,
+      }),
+    );
+  }, [detailPolicyAction, detailPolicyId, detailPolicyResourceType]);
+
+  useEffect(() => {
+    if (versionMode !== "guided" || !hasDetail) {
+      return;
+    }
+
+    if (versionSource === draftGuidedPolicy.regoSource) {
+      return;
+    }
+
+    onVersionSourceChange(draftGuidedPolicy.regoSource);
+  }, [
+    draftGuidedPolicy.regoSource,
+    hasDetail,
+    onVersionSourceChange,
+    versionMode,
+    versionSource,
+  ]);
+
   if (isLoading) {
     return (
       <section className={panelClassName}>
@@ -1616,34 +2745,108 @@ function PolicyDetailPanel({
                 ))}
               </div>
             </div>
+          </div>
+        </div>
 
-            <form
-              className="flex flex-col gap-3 rounded-xl border border-border bg-background/65 p-4"
-              onSubmit={onVersionSubmit}
+        <form
+          className="overflow-hidden rounded-xl border border-border bg-background/65"
+          onSubmit={(event) => {
+            if (draftSubmitDisabled) {
+              event.preventDefault();
+              return;
+            }
+
+            onVersionSubmit(event);
+          }}
+        >
+          <div className="flex flex-col gap-3 border-b border-border p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0">
+              <p className={titleClassName}>Create draft version</p>
+              <p className={copyClassName}>
+                Build a guided allow-list or edit the active Rego source.
+              </p>
+            </div>
+            <ToggleGroup
+              value={[versionMode]}
+              onValueChange={(values) => {
+                const nextMode = values.at(-1);
+
+                if (nextMode === "guided" || nextMode === "advanced") {
+                  setVersionMode(nextMode);
+                }
+              }}
+              variant="outline"
+              size="sm"
             >
+              <ToggleGroupItem value="guided">
+                <WandSparklesIcon data-icon="inline-start" />
+                Guided
+              </ToggleGroupItem>
+              <ToggleGroupItem value="advanced">
+                <Code2Icon data-icon="inline-start" />
+                Raw Rego
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+
+          {versionMode === "guided" ? (
+            <div className="grid gap-4 p-4 2xl:grid-cols-[minmax(0,1fr)_minmax(26rem,0.42fr)]">
+              <GuidedPolicyComposer
+                builder={draftBuilder}
+                generatedPolicy={draftGuidedPolicy}
+                idPrefix="draft-policy"
+                isTargetLocked
+                members={members}
+                membersError={membersError}
+                membersLoading={membersLoading}
+                onBuilderChange={(nextBuilder) =>
+                  setDraftBuilder({
+                    ...nextBuilder,
+                    customResourceType: draftTarget.resourceType,
+                    customAction: draftTarget.action,
+                  })
+                }
+              />
+              <PolicyComposerPreview
+                generatedPolicy={draftGuidedPolicy}
+                isBaselineTarget={isBaselineTarget(
+                  draftTarget.resourceType,
+                  draftTarget.action,
+                )}
+                mode={versionMode}
+                regoSource={versionSource}
+                targetAction={draftTarget.action}
+                targetResourceType={draftTarget.resourceType}
+              />
+            </div>
+          ) : (
+            <div className="p-4">
               <Field>
                 <FieldLabel htmlFor="new-version-rego">
-                  Create draft version
+                  Raw Rego source
                 </FieldLabel>
                 <FieldDescription>
-                  Edit the source, save as a draft, then publish it.
+                  Save as a draft, then publish it into the OPA bundle.
                 </FieldDescription>
                 <Textarea
                   id="new-version-rego"
-                  className="min-h-64 font-mono text-xs leading-5"
+                  className="min-h-72 font-mono text-xs leading-5"
                   value={versionSource}
                   onChange={(event) =>
                     onVersionSourceChange(event.target.value)
                   }
                 />
               </Field>
-              <Button type="submit" disabled={isDemo || isVersionPending}>
-                {isVersionPending ? <Spinner data-icon="inline-start" /> : null}
-                Save draft
-              </Button>
-            </form>
+            </div>
+          )}
+
+          <div className="flex justify-end border-t border-border p-4">
+            <Button type="submit" disabled={draftSubmitDisabled}>
+              {isVersionPending ? <Spinner data-icon="inline-start" /> : null}
+              Save draft
+            </Button>
           </div>
-        </div>
+        </form>
       </div>
     </section>
   );

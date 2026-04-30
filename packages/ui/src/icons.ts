@@ -4,8 +4,10 @@ export {
   ArrowRightIcon,
   BracesIcon,
   CheckCircle2Icon,
+  Code2Icon,
   CopyIcon,
   KeyRoundIcon,
+  LockKeyholeIcon,
   PlayIcon,
   PlusIcon,
   RadioTowerIcon,
@@ -13,4 +15,7 @@ export {
   ShieldCheckIcon,
   Trash2Icon,
   UploadCloudIcon,
+  UserRoundIcon,
+  UsersIcon,
+  WandSparklesIcon,
 } from "lucide-react";
