@@ -493,7 +493,7 @@ describe("api routes", () => {
 
     expect(response.status).toBe(200);
     expect(body.openapi).toBe("3.0.0");
-    expect(body.info.title).toBe("Acme Platform API");
+    expect(body.info.title).toBe("Gatekeeper API");
     expect(body.info.version).toBe(APP_VERSION);
     expect(body.servers).toEqual([{ url: "/api/v1" }]);
     expect(body.paths["/health"]).toBeDefined();
@@ -512,7 +512,7 @@ describe("api routes", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/html");
-    expect(html).toContain("Acme Platform API");
+    expect(html).toContain("Gatekeeper API");
     expect(html).toContain("/api/v1/openapi.json");
   });
 

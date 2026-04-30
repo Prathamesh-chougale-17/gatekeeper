@@ -1,26 +1,52 @@
 import {
   AcceptInvitationResultDtoSchema,
+  AccessClientListDtoSchema,
+  AccessDecisionInputSchema,
+  AccessDecisionResultDtoSchema,
   AuditLogListDtoSchema,
+  CreateAccessClientInputSchema,
+  CreateAccessClientResultDtoSchema,
   CreateInvitationInputSchema,
   CreateInvitationResultDtoSchema,
+  CreatePolicyInputSchema,
+  CreatePolicyVersionInputSchema,
   CreateWorkspaceInputSchema,
   CreateWorkspaceResultDtoSchema,
   CurrentUserDtoSchema,
+  DeleteAccessClientResultDtoSchema,
   HealthDtoSchema,
   InvitationPreviewDtoSchema,
   OnboardingStateDtoSchema,
+  PolicyDetailDtoSchema,
+  PolicyListDtoSchema,
+  PolicyVersionDtoSchema,
+  PublishPolicyVersionResultDtoSchema,
+  RollbackPolicyResultDtoSchema,
   UsersWorkspaceDtoSchema,
   type AcceptInvitationResultDto,
+  type AccessClientListDto,
+  type AccessDecisionInput,
+  type AccessDecisionResultDto,
   type AuditLogListDto,
+  type CreateAccessClientInput,
+  type CreateAccessClientResultDto,
   type ApiResponse,
   type CreateInvitationInput,
   type CreateInvitationResultDto,
+  type CreatePolicyInput,
+  type CreatePolicyVersionInput,
   type CreateWorkspaceInput,
   type CreateWorkspaceResultDto,
   type CurrentUserDto,
+  type DeleteAccessClientResultDto,
   type HealthDto,
   type InvitationPreviewDto,
   type OnboardingStateDto,
+  type PolicyDetailDto,
+  type PolicyListDto,
+  type PolicyVersionDto,
+  type PublishPolicyVersionResultDto,
+  type RollbackPolicyResultDto,
   type UsersWorkspaceDto,
 } from "@acme/shared";
 
@@ -147,6 +173,78 @@ export const apiClient = {
       `/api/v1/audit-logs?limit=${encodeURIComponent(String(limit))}`,
       { method: "GET" },
       AuditLogListDtoSchema,
+    ),
+  getPolicies: () =>
+    request<PolicyListDto>(
+      "/api/v1/policies",
+      { method: "GET" },
+      PolicyListDtoSchema,
+    ),
+  createPolicy: (input: CreatePolicyInput) =>
+    request<PolicyDetailDto>(
+      "/api/v1/policies",
+      {
+        method: "POST",
+        body: JSON.stringify(CreatePolicyInputSchema.parse(input)),
+      },
+      PolicyDetailDtoSchema,
+    ),
+  getPolicy: (policyId: string) =>
+    request<PolicyDetailDto>(
+      `/api/v1/policies/${encodeURIComponent(policyId)}`,
+      { method: "GET" },
+      PolicyDetailDtoSchema,
+    ),
+  createPolicyVersion: (policyId: string, input: CreatePolicyVersionInput) =>
+    request<PolicyVersionDto>(
+      `/api/v1/policies/${encodeURIComponent(policyId)}/versions`,
+      {
+        method: "POST",
+        body: JSON.stringify(CreatePolicyVersionInputSchema.parse(input)),
+      },
+      PolicyVersionDtoSchema,
+    ),
+  publishPolicyVersion: (policyId: string, versionId: string) =>
+    request<PublishPolicyVersionResultDto>(
+      `/api/v1/policies/${encodeURIComponent(policyId)}/versions/${encodeURIComponent(versionId)}/publish`,
+      { method: "POST" },
+      PublishPolicyVersionResultDtoSchema,
+    ),
+  rollbackPolicy: (policyId: string) =>
+    request<RollbackPolicyResultDto>(
+      `/api/v1/policies/${encodeURIComponent(policyId)}/rollback`,
+      { method: "POST" },
+      RollbackPolicyResultDtoSchema,
+    ),
+  getAccessClients: () =>
+    request<AccessClientListDto>(
+      "/api/v1/access-clients",
+      { method: "GET" },
+      AccessClientListDtoSchema,
+    ),
+  createAccessClient: (input: CreateAccessClientInput) =>
+    request<CreateAccessClientResultDto>(
+      "/api/v1/access-clients",
+      {
+        method: "POST",
+        body: JSON.stringify(CreateAccessClientInputSchema.parse(input)),
+      },
+      CreateAccessClientResultDtoSchema,
+    ),
+  revokeAccessClient: (clientId: string) =>
+    request<DeleteAccessClientResultDto>(
+      `/api/v1/access-clients/${encodeURIComponent(clientId)}`,
+      { method: "DELETE" },
+      DeleteAccessClientResultDtoSchema,
+    ),
+  evaluateDecision: (input: AccessDecisionInput) =>
+    request<AccessDecisionResultDto>(
+      "/api/v1/decisions",
+      {
+        method: "POST",
+        body: JSON.stringify(AccessDecisionInputSchema.parse(input)),
+      },
+      AccessDecisionResultDtoSchema,
     ),
   createWorkspace: (input: CreateWorkspaceInput) =>
     request<CreateWorkspaceResultDto>(

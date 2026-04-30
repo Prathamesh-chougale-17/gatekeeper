@@ -1,4 +1,10 @@
 export const queryKeys = {
+  accessControl: {
+    clients: ["access-control", "clients"] as const,
+    policy: (policyId: string) =>
+      ["access-control", "policies", policyId] as const,
+    policies: ["access-control", "policies"] as const,
+  },
   health: ["health"] as const,
   invitations: {
     preview: (invitationId: string) =>

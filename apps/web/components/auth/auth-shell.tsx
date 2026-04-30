@@ -44,12 +44,13 @@ export function AuthShell({
                 {APP_NAME}
               </p>
               <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
-                Auth, organizations, and API access in one flow.
+                Auth, organizations, OPA policy control, and API access in one
+                flow.
               </p>
             </div>
           </div>
           <div className="grid gap-0 sm:grid-cols-3">
-            {["Sessions", "RBAC", "Contracts"].map((item) => (
+            {["Sessions", "ABAC", "OPA"].map((item) => (
               <div
                 key={item}
                 className="border-b border-slate-200 px-4 py-3 text-sm font-medium text-slate-700 last:border-b-0 dark:border-slate-800 dark:text-slate-300 sm:border-b-0 sm:border-r sm:last:border-r-0"

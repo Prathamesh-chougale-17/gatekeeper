@@ -16,7 +16,7 @@ const createEnv = (overrides: Partial<BetterAuthEnv> = {}): BetterAuthEnv => ({
   BETTER_AUTH_URL: "http://localhost:3000",
   APP_ORIGIN: "http://localhost:3000",
   API_CORS_ORIGIN: "http://localhost:3000",
-  AUTH_FROM_EMAIL: "Acme Platform <auth@acme-platform.local>",
+  AUTH_FROM_EMAIL: "Gatekeeper <auth@gatekeeper.local>",
   RESEND_API_KEY: undefined,
   SMTP_HOST: undefined,
   SMTP_PORT: undefined,

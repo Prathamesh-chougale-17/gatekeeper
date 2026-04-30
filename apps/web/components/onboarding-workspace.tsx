@@ -317,7 +317,7 @@ export function OnboardingWorkspace({
                     id="workspace-name"
                     value={workspaceName}
                     onChange={(event) => setWorkspaceName(event.target.value)}
-                    placeholder="Acme Platform"
+                    placeholder="Gatekeeper Security"
                     required
                   />
                 </div>

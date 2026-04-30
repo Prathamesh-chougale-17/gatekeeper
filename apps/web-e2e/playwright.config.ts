@@ -34,7 +34,7 @@ export default defineConfig({
     {
       command: "pnpm --filter @acme/web dev",
       cwd: repoRoot,
-      url: "http://127.0.0.1:3000",
+      url: "http://127.0.0.1:3000/api/v1/openapi.json",
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
       env: {
@@ -45,7 +45,7 @@ export default defineConfig({
         API_CORS_ORIGIN: "http://127.0.0.1:3000",
         BETTER_AUTH_SECRET: "playwright-auth-secret-123456789012345",
         BETTER_AUTH_URL: "http://127.0.0.1:3000",
-        AUTH_FROM_EMAIL: "Acme Platform <auth@acme-platform.local>",
+        AUTH_FROM_EMAIL: "Gatekeeper <auth@gatekeeper.local>",
         RESEND_API_KEY: "",
         SMTP_HOST: "",
         SMTP_PORT: "",

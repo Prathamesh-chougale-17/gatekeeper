@@ -23,15 +23,16 @@ const monoFont = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: `${APP_NAME} | Monorepo Starter`,
+  title: `${APP_NAME} | Authorization Control Plane`,
   description:
-    "Production-grade monorepo starter with Next.js, Hono, Drizzle, and observability.",
+    "Production-grade ABAC authorization with OPA policies, service clients, and decision observability.",
 };
 
 const navItems: HeaderNavItem[] = [
   { href: "/", label: "Overview" },
-  { href: "/health", label: "Health", requiresPrivilege: true },
+  { href: "/access-control", label: "Access Control", requiresPrivilege: true },
   { href: "/users", label: "Users" },
+  { href: "/health", label: "Health", requiresPrivilege: true },
   { href: "/api/v1/docs", label: "API Docs", kind: "link" },
 ];
 
@@ -62,7 +63,7 @@ export default async function RootLayout({
                     className="flex min-w-fit items-center gap-3 text-sm font-semibold"
                   >
                     <span className="grid size-9 place-items-center rounded-lg border border-slate-200 bg-slate-900 text-xs font-bold text-white dark:border-slate-700 dark:bg-slate-100 dark:text-slate-950">
-                      AC
+                      GK
                     </span>
                     <span className="text-base text-slate-950 dark:text-slate-50">
                       {APP_NAME}

@@ -67,7 +67,7 @@ describe("config", () => {
     });
 
     expect(env.BETTER_AUTH_URL).toBe("http://localhost:3000");
-    expect(env.AUTH_FROM_EMAIL).toContain("auth@acme-platform.local");
+    expect(env.AUTH_FROM_EMAIL).toContain("auth@gatekeeper.local");
     expect(env.REDIS_PREFIX).toBe("acme-platform");
   });
 

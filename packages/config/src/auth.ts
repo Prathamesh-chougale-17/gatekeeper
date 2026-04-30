@@ -61,7 +61,7 @@ export const BetterAuthEnvSchema = z
     AUTH_FROM_EMAIL: z
       .string()
       .trim()
-      .default("Acme Platform <auth@acme-platform.local>"),
+      .default("Gatekeeper <auth@gatekeeper.local>"),
     RESEND_API_KEY: optionalString,
     SMTP_HOST: optionalString,
     SMTP_PORT: optionalPort,

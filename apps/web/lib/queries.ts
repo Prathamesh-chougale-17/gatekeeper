@@ -3,11 +3,14 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import type {
+  AccessClientListDto,
   AuditLogListDto,
   CurrentUserDto,
   HealthDto,
   InvitationPreviewDto,
   OnboardingStateDto,
+  PolicyDetailDto,
+  PolicyListDto,
   UsersWorkspaceDto,
 } from "@acme/shared";
 
@@ -59,5 +62,33 @@ export const useAuditLogsQuery = (
   useQuery({
     queryKey: queryKeys.users.audit(limit),
     queryFn: () => apiClient.getAuditLogs(limit),
+    enabled,
+  });
+
+export const usePoliciesQuery = (
+  enabled = true,
+): UseQueryResult<PolicyListDto> =>
+  useQuery({
+    queryKey: queryKeys.accessControl.policies,
+    queryFn: apiClient.getPolicies,
+    enabled,
+  });
+
+export const usePolicyDetailQuery = (
+  policyId: string | undefined,
+  enabled = true,
+): UseQueryResult<PolicyDetailDto> =>
+  useQuery({
+    queryKey: queryKeys.accessControl.policy(policyId ?? "missing"),
+    queryFn: () => apiClient.getPolicy(policyId!),
+    enabled: Boolean(policyId) && enabled,
+  });
+
+export const useAccessClientsQuery = (
+  enabled = true,
+): UseQueryResult<AccessClientListDto> =>
+  useQuery({
+    queryKey: queryKeys.accessControl.clients,
+    queryFn: apiClient.getAccessClients,
     enabled,
   });

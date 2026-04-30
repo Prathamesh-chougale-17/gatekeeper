@@ -1,0 +1,2009 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+
+import type {
+  AccessClientDto,
+  AccessDecisionInput,
+  AccessDecisionResultDto,
+  AuthRole,
+  CreatePolicyInput,
+  CurrentUserDto,
+  PolicyDetailDto,
+  PolicyDto,
+  PolicyVersionDto,
+} from "@acme/shared";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  AlertTriangleIcon,
+  Badge,
+  Button,
+  CheckCircle2Icon,
+  CopyIcon,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  Input,
+  KeyRoundIcon,
+  PlayIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  ShieldCheckIcon,
+  Skeleton,
+  Spinner,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+  Trash2Icon,
+  UploadCloudIcon,
+  cn,
+} from "@acme/ui";
+
+import { ApiClientError, apiClient } from "@/lib/api-client";
+import {
+  useAccessClientsQuery,
+  useHealthQuery,
+  usePoliciesQuery,
+  usePolicyDetailQuery,
+} from "@/lib/queries";
+import { queryKeys } from "@/lib/query-keys";
+
+type AccessTab = "registry" | "versions" | "lab" | "clients";
+type DecisionSource = "live" | "demo" | null;
+
+type DecisionForm = {
+  subjectId: string;
+  subjectRole: AuthRole | "null";
+  subjectEmail: string;
+  subjectAttributes: string;
+  resourceType: string;
+  resourceId: string;
+  resourceOwnerId: string;
+  resourceAttributes: string;
+  action: string;
+  method: string;
+  path: string;
+  contextAttributes: string;
+};
+
+const ACTIVE_ROLES: AuthRole[] = ["owner", "admin", "member"];
+
+const DEMO_ORGANIZATION_ID = "0faef1a3-1a0f-4cf6-96a0-a9382c006f17";
+const DEMO_USER_ID = "4d94bf8f-b3d9-49d2-a737-932b40db673a";
+const DEMO_POLICY_A_ID = "45f96164-1e34-4282-a344-bf75216e010a";
+const DEMO_POLICY_A_VERSION_ID = "45f96164-1e34-4282-a344-bf75216e010b";
+const DEMO_POLICY_B_ID = "6f7a5c91-9b26-4872-92fd-4adf2c95a6a1";
+const DEMO_POLICY_B_VERSION_ID = "96c67232-aedc-42bb-9dbe-61075c91f1b2";
+const DEMO_CLIENT_ID = "c8a9286e-c493-4a62-8905-0c17bd1afc80";
+
+const policyTemplate = `package gatekeeper.policies.audit_readers
+import rego.v1
+
+default allow := false
+
+allow if {
+  input.subject.role == "owner"
+}
+
+allow if {
+  input.subject.role == "admin"
+  input.subject.attributes.department == "security"
+}
+
+reason := "Owners and security admins may read audit logs" if allow
+reason := "Only owners and security admins may read audit logs" if not allow
+`;
+
+const versionTemplate = `package gatekeeper.policies.audit_readers
+import rego.v1
+
+default allow := false
+
+allow if {
+  input.subject.role == "owner"
+}
+
+allow if {
+  input.subject.role == "admin"
+  input.subject.attributes.clearance == "high"
+}
+
+reason := "High clearance administrators may read audit logs" if allow
+reason := "High clearance is required for this action" if not allow
+`;
+
+const panelClassName =
+  "rounded-xl border border-border bg-card/88 shadow-sm shadow-foreground/5";
+const panelHeaderClassName =
+  "flex flex-col gap-2 border-b border-border px-4 py-4 sm:flex-row sm:items-start sm:justify-between";
+const panelBodyClassName = "flex flex-col gap-4 p-4";
+const eyebrowClassName =
+  "text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground";
+const titleClassName = "text-lg font-semibold tracking-tight text-foreground";
+const copyClassName = "text-sm leading-6 text-muted-foreground";
+const metricClassName =
+  "rounded-xl border border-border bg-background/70 p-4 transition-colors hover:bg-muted/35";
+const metricLabelClassName =
+  "text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground";
+const metricValueClassName =
+  "mt-2 text-3xl font-semibold tracking-tight text-foreground";
+
+const getErrorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : "The request could not be completed";
+
+const canManageAccessControl = (role: AuthRole | null | undefined) =>
+  role === "owner" || role === "admin";
+
+const getOrganizationId = (viewer: CurrentUserDto) =>
+  viewer.organization?.id ?? DEMO_ORGANIZATION_ID;
+
+const toIso = (offsetMinutes = 0) =>
+  new Date(Date.now() + offsetMinutes * 60_000).toISOString();
+
+const createDemoPolicies = (organizationId: string): PolicyDto[] => [
+  {
+    id: DEMO_POLICY_A_ID,
+    organizationId,
+    name: "Audit log readers",
+    description: "Protects organization audit activity from routine members.",
+    resourceType: "gatekeeper.audit_logs",
+    action: "read",
+    activeVersionId: DEMO_POLICY_A_VERSION_ID,
+    createdBy: DEMO_USER_ID,
+    createdAt: toIso(-180),
+    updatedAt: toIso(-20),
+  },
+  {
+    id: DEMO_POLICY_B_ID,
+    organizationId,
+    name: "Webhook operators",
+    description: "Limits webhook endpoint changes to elevated operators.",
+    resourceType: "gatekeeper.webhooks",
+    action: "manage",
+    activeVersionId: DEMO_POLICY_B_VERSION_ID,
+    createdBy: DEMO_USER_ID,
+    createdAt: toIso(-1440),
+    updatedAt: toIso(-80),
+  },
+];
+
+const createDemoPolicyDetails = (
+  organizationId: string,
+): Record<string, PolicyDetailDto> => {
+  const [auditPolicy, webhookPolicy] = createDemoPolicies(organizationId);
+
+  if (!auditPolicy || !webhookPolicy) {
+    return {};
+  }
+
+  return {
+    [auditPolicy.id]: {
+      policy: auditPolicy,
+      versions: [
+        {
+          id: DEMO_POLICY_A_VERSION_ID,
+          policyId: auditPolicy.id,
+          version: 2,
+          status: "published",
+          packageName: "gatekeeper.policies.audit_readers",
+          regoSource: policyTemplate,
+          tests: [],
+          validationError: null,
+          publishedAt: toIso(-20),
+          createdBy: DEMO_USER_ID,
+          createdAt: toIso(-60),
+          updatedAt: toIso(-20),
+        },
+        {
+          id: "d30e8c77-e6a5-4652-bb8f-e634d6f7a52a",
+          policyId: auditPolicy.id,
+          version: 1,
+          status: "archived",
+          packageName: "gatekeeper.policies.audit_readers",
+          regoSource:
+            'package gatekeeper.policies.audit_readers\nimport rego.v1\nallow if input.subject.role == "owner"\nreason := "Owners only"\n',
+          tests: [],
+          validationError: null,
+          publishedAt: toIso(-140),
+          createdBy: DEMO_USER_ID,
+          createdAt: toIso(-180),
+          updatedAt: toIso(-140),
+        },
+      ],
+    },
+    [webhookPolicy.id]: {
+      policy: webhookPolicy,
+      versions: [
+        {
+          id: DEMO_POLICY_B_VERSION_ID,
+          policyId: webhookPolicy.id,
+          version: 1,
+          status: "published",
+          packageName: "gatekeeper.policies.webhook_operators",
+          regoSource:
+            'package gatekeeper.policies.webhook_operators\nimport rego.v1\nallow if input.subject.role == "owner"\nallow if input.subject.role == "admin"\nreason := "Owners and admins can manage webhook endpoints" if allow\n',
+          tests: [],
+          validationError: null,
+          publishedAt: toIso(-80),
+          createdBy: DEMO_USER_ID,
+          createdAt: toIso(-120),
+          updatedAt: toIso(-80),
+        },
+      ],
+    },
+  };
+};
+
+const createDemoClients = (organizationId: string): AccessClientDto[] => [
+  {
+    id: DEMO_CLIENT_ID,
+    organizationId,
+    name: "payments-api-prod",
+    tokenPrefix: "gk_live_93f2f1",
+    lastUsedAt: toIso(-7),
+    revokedAt: null,
+    createdBy: DEMO_USER_ID,
+    createdAt: toIso(-320),
+    updatedAt: toIso(-7),
+  },
+];
+
+const getPolicyStatusVariant = (
+  status: PolicyVersionDto["status"] | "unpublished",
+): "default" | "secondary" | "outline" | "destructive" => {
+  if (status === "published") return "default";
+  if (status === "failed") return "destructive";
+  if (status === "draft") return "secondary";
+  return "outline";
+};
+
+const getActiveVersion = (
+  policy: PolicyDto,
+  versions: PolicyVersionDto[] | undefined,
+) =>
+  versions?.find((version) => version.id === policy.activeVersionId) ??
+  versions?.find((version) => version.status === "published") ??
+  null;
+
+const parseJsonRecord = (label: string, value: string) => {
+  try {
+    const parsed = JSON.parse(value || "{}") as unknown;
+
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+      throw new Error(`${label} must be a JSON object`);
+    }
+
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error(`${label} is not valid JSON`);
+    }
+
+    throw error;
+  }
+};
+
+const formatDateTime = (value: string | null) =>
+  value ? new Date(value).toLocaleString() : "Never";
+
+const createInitialDecisionForm = (
+  viewer: CurrentUserDto,
+  policy?: PolicyDto,
+): DecisionForm => ({
+  subjectId: viewer.user.id,
+  subjectRole: viewer.role ?? "member",
+  subjectEmail: viewer.user.email,
+  subjectAttributes: JSON.stringify(
+    {
+      department: "security",
+      clearance: "high",
+    },
+    null,
+    2,
+  ),
+  resourceType: policy?.resourceType ?? "gatekeeper.audit_logs",
+  resourceId: viewer.organization?.id ?? DEMO_ORGANIZATION_ID,
+  resourceOwnerId: "",
+  resourceAttributes: JSON.stringify(
+    {
+      sensitivity: "restricted",
+      environment: "production",
+    },
+    null,
+    2,
+  ),
+  action: policy?.action ?? "read",
+  method: "GET",
+  path:
+    policy?.resourceType === "gatekeeper.webhooks"
+      ? "/api/v1/webhooks"
+      : "/api/v1/audit-logs",
+  contextAttributes: "{}",
+});
+
+function StatusPill({
+  status,
+  children,
+}: {
+  status: "up" | "degraded" | "down" | "demo";
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex min-h-7 items-center gap-2 rounded-full border px-3 text-xs font-semibold",
+        status === "up" &&
+          "border-teal-500/25 bg-teal-500/10 text-teal-700 dark:text-teal-200",
+        status === "degraded" &&
+          "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-200",
+        status === "down" &&
+          "border-destructive/25 bg-destructive/10 text-destructive",
+        status === "demo" && "border-border bg-muted text-muted-foreground",
+      )}
+    >
+      <span
+        className={cn(
+          "size-1.5 rounded-full",
+          status === "up" && "bg-teal-500",
+          status === "degraded" && "bg-amber-500",
+          status === "down" && "bg-destructive",
+          status === "demo" && "bg-muted-foreground",
+        )}
+      />
+      {children}
+    </span>
+  );
+}
+
+function PanelTitle({
+  eyebrow,
+  title,
+  copy,
+  action,
+}: {
+  eyebrow?: string;
+  title: string;
+  copy: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className={panelHeaderClassName}>
+      <div className="min-w-0">
+        {eyebrow ? <p className={eyebrowClassName}>{eyebrow}</p> : null}
+        <h2 className={titleClassName}>{title}</h2>
+        <p className={copyClassName}>{copy}</p>
+      </div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
+
+function ForbiddenState({ viewer }: { viewer: CurrentUserDto }) {
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="grid gap-6 border-b border-border pb-6 pt-3 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.35fr)] lg:items-end">
+        <div>
+          <p className={eyebrowClassName}>Access Control</p>
+          <h1 className="mt-2 max-w-5xl text-4xl font-semibold leading-none tracking-tight text-foreground md:text-6xl">
+            Policy administration is restricted
+          </h1>
+          <p className="mt-4 max-w-3xl text-base leading-7 text-muted-foreground">
+            {viewer.organization?.name ?? "This workspace"} requires owner or
+            admin access for policy authoring, service clients, and OPA decision
+            evaluation.
+          </p>
+        </div>
+        <div className={metricClassName}>
+          <p className={metricLabelClassName}>Current role</p>
+          <p className={metricValueClassName}>{viewer.role ?? "none"}</p>
+        </div>
+      </section>
+
+      <Alert>
+        <ShieldCheckIcon />
+        <AlertTitle>RBAC is still enforced</AlertTitle>
+        <AlertDescription>
+          Member users can view their workspace directory, while policy and
+          service-client administration stays limited to elevated operators.
+        </AlertDescription>
+      </Alert>
+    </div>
+  );
+}
+
+export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
+  const queryClient = useQueryClient();
+  const organizationId = getOrganizationId(viewer);
+  const hasPrivilegedAccess = canManageAccessControl(viewer.role);
+  const healthQuery = useHealthQuery();
+  const policiesQuery = usePoliciesQuery(hasPrivilegedAccess);
+  const clientsQuery = useAccessClientsQuery(hasPrivilegedAccess);
+  const [activeTab, setActiveTab] = useState<AccessTab>("registry");
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string | undefined>(
+    undefined,
+  );
+  const [search, setSearch] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isCreatePolicyOpen, setIsCreatePolicyOpen] = useState(false);
+  const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [decisionResult, setDecisionResult] =
+    useState<AccessDecisionResultDto | null>(null);
+  const [decisionSource, setDecisionSource] = useState<DecisionSource>(null);
+  const [policyForm, setPolicyForm] = useState<CreatePolicyInput>({
+    name: "Audit log readers",
+    description: "Allow owners and security admins to read audit activity.",
+    resourceType: "gatekeeper.audit_logs",
+    action: "read",
+    regoSource: policyTemplate,
+    tests: [],
+  });
+  const [versionSource, setVersionSource] = useState(versionTemplate);
+  const [clientName, setClientName] = useState("orders-api-prod");
+  const [decisionForm, setDecisionForm] = useState(() =>
+    createInitialDecisionForm(viewer),
+  );
+
+  const livePolicies = useMemo(
+    () => policiesQuery.data?.items ?? [],
+    [policiesQuery.data?.items],
+  );
+  const useDemoPolicies =
+    hasPrivilegedAccess &&
+    !policiesQuery.isPending &&
+    (policiesQuery.isError || livePolicies.length === 0);
+  const demoPolicyDetails = useMemo(
+    () => createDemoPolicyDetails(organizationId),
+    [organizationId],
+  );
+  const policies = useMemo(
+    () => (useDemoPolicies ? createDemoPolicies(organizationId) : livePolicies),
+    [livePolicies, organizationId, useDemoPolicies],
+  );
+
+  const liveClients = useMemo(
+    () => clientsQuery.data?.items ?? [],
+    [clientsQuery.data?.items],
+  );
+  const useDemoClients =
+    hasPrivilegedAccess &&
+    !clientsQuery.isPending &&
+    (clientsQuery.isError || liveClients.length === 0);
+  const clients = useMemo(
+    () => (useDemoClients ? createDemoClients(organizationId) : liveClients),
+    [liveClients, organizationId, useDemoClients],
+  );
+
+  const selectedPolicy =
+    policies.find((policy) => policy.id === selectedPolicyId) ?? policies[0];
+
+  const policyDetailQuery = usePolicyDetailQuery(
+    selectedPolicy?.id,
+    hasPrivilegedAccess && Boolean(selectedPolicy?.id) && !useDemoPolicies,
+  );
+  const selectedPolicyDetail = selectedPolicy
+    ? useDemoPolicies
+      ? demoPolicyDetails[selectedPolicy.id]
+      : policyDetailQuery.data
+    : undefined;
+  const activeVersion = selectedPolicyDetail
+    ? getActiveVersion(
+        selectedPolicyDetail.policy,
+        selectedPolicyDetail.versions,
+      )
+    : null;
+  const filteredPolicies = policies.filter((policy) => {
+    const needle = search.trim().toLowerCase();
+
+    if (!needle) {
+      return true;
+    }
+
+    return [
+      policy.name,
+      policy.description ?? "",
+      policy.resourceType,
+      policy.action,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(needle);
+  });
+  const publishedCount = policies.filter((policy) =>
+    selectedPolicyDetail?.policy.id === policy.id
+      ? Boolean(activeVersion)
+      : Boolean(policy.activeVersionId),
+  ).length;
+  const opaStatus = healthQuery.data?.checks.opa.status ?? "degraded";
+  const isDemoMode = useDemoPolicies || useDemoClients;
+
+  useEffect(() => {
+    if (!selectedPolicyId && policies[0]) {
+      setSelectedPolicyId(policies[0].id);
+    }
+
+    if (
+      selectedPolicyId &&
+      policies.length > 0 &&
+      !policies.some((policy) => policy.id === selectedPolicyId)
+    ) {
+      setSelectedPolicyId(policies[0]?.id);
+    }
+  }, [policies, selectedPolicyId]);
+
+  useEffect(() => {
+    if (!selectedPolicy) {
+      return;
+    }
+
+    setDecisionForm((current) => ({
+      ...current,
+      resourceType: selectedPolicy.resourceType,
+      action: selectedPolicy.action,
+      path:
+        selectedPolicy.resourceType === "gatekeeper.webhooks"
+          ? "/api/v1/webhooks"
+          : selectedPolicy.resourceType === "gatekeeper.members"
+            ? "/api/v1/users"
+            : "/api/v1/audit-logs",
+    }));
+  }, [selectedPolicy]);
+
+  useEffect(() => {
+    if (activeVersion?.regoSource) {
+      setVersionSource(activeVersion.regoSource);
+    }
+  }, [activeVersion?.regoSource]);
+
+  const invalidateAccessControl = async (policyId?: string) => {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.accessControl.policies,
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.accessControl.clients,
+      }),
+      policyId
+        ? queryClient.invalidateQueries({
+            queryKey: queryKeys.accessControl.policy(policyId),
+          })
+        : Promise.resolve(),
+      queryClient.invalidateQueries({ queryKey: queryKeys.health }),
+    ]);
+  };
+
+  const createPolicyMutation = useMutation({
+    mutationFn: apiClient.createPolicy,
+    onSuccess: async (detail) => {
+      setNotice(`Policy "${detail.policy.name}" was created.`);
+      setActionError(null);
+      setSelectedPolicyId(detail.policy.id);
+      setIsCreatePolicyOpen(false);
+      setActiveTab("versions");
+      await invalidateAccessControl(detail.policy.id);
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const createVersionMutation = useMutation({
+    mutationFn: ({
+      policyId,
+      regoSource,
+    }: {
+      policyId: string;
+      regoSource: string;
+    }) => apiClient.createPolicyVersion(policyId, { regoSource, tests: [] }),
+    onSuccess: async (version) => {
+      setNotice(`Draft version ${version.version} was created.`);
+      setActionError(null);
+      await invalidateAccessControl(version.policyId);
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const publishVersionMutation = useMutation({
+    mutationFn: ({
+      policyId,
+      versionId,
+    }: {
+      policyId: string;
+      versionId: string;
+    }) => apiClient.publishPolicyVersion(policyId, versionId),
+    onSuccess: async (result) => {
+      setNotice(
+        `Version ${result.version.version} published. Bundle ${result.bundle.bundleVersion} is ready for OPA.`,
+      );
+      setActionError(null);
+      await invalidateAccessControl(result.policy.id);
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const rollbackMutation = useMutation({
+    mutationFn: apiClient.rollbackPolicy,
+    onSuccess: async (result) => {
+      setNotice(`Rolled back to version ${result.version.version}.`);
+      setActionError(null);
+      await invalidateAccessControl(result.policy.id);
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const createClientMutation = useMutation({
+    mutationFn: apiClient.createAccessClient,
+    onSuccess: async (result) => {
+      setCreatedToken(result.token);
+      setNotice(`Service client "${result.client.name}" was created.`);
+      setActionError(null);
+      setClientName("orders-api-prod");
+      await invalidateAccessControl();
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const revokeClientMutation = useMutation({
+    mutationFn: apiClient.revokeAccessClient,
+    onSuccess: async () => {
+      setNotice("Service client was revoked.");
+      setActionError(null);
+      await invalidateAccessControl();
+    },
+    onError: (error) => {
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const evaluateDecisionMutation = useMutation({
+    mutationFn: apiClient.evaluateDecision,
+    onSuccess: (result) => {
+      setDecisionResult(result);
+      setDecisionSource("live");
+      setNotice(
+        result.allowed
+          ? "Decision allowed by OPA."
+          : "Decision denied by policy.",
+      );
+      setActionError(null);
+    },
+    onError: (error) => {
+      if (isDemoMode || error instanceof ApiClientError) {
+        const simulated = createDemoDecisionResult(
+          decisionForm,
+          selectedPolicy,
+        );
+        setDecisionResult(simulated);
+        setDecisionSource("demo");
+        setNotice(
+          "Showing a labeled demo decision because live OPA is unavailable.",
+        );
+        setActionError(null);
+        return;
+      }
+
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+  const handleCreatePolicy = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setNotice(null);
+    setActionError(null);
+    createPolicyMutation.mutate(policyForm);
+  };
+
+  const handleCreateVersion = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (!selectedPolicy) {
+      return;
+    }
+
+    setNotice(null);
+    setActionError(null);
+    createVersionMutation.mutate({
+      policyId: selectedPolicy.id,
+      regoSource: versionSource,
+    });
+  };
+
+  const handleCreateClient = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setNotice(null);
+    setActionError(null);
+    setCreatedToken(null);
+    createClientMutation.mutate({ name: clientName });
+  };
+
+  const handleEvaluateDecision = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setNotice(null);
+    setActionError(null);
+
+    try {
+      const input = buildDecisionInput(decisionForm, organizationId);
+      evaluateDecisionMutation.mutate(input);
+    } catch (error) {
+      setActionError(getErrorMessage(error));
+    }
+  };
+
+  if (!hasPrivilegedAccess) {
+    return <ForbiddenState viewer={viewer} />;
+  }
+
+  return (
+    <TooltipProvider>
+      <div className="flex flex-col gap-6">
+        <section className="grid gap-6 border-b border-border pb-6 pt-3 lg:grid-cols-[minmax(0,1fr)_minmax(24rem,0.38fr)] lg:items-end">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className={eyebrowClassName}>Gatekeeper Access Control</p>
+              {isDemoMode ? (
+                <StatusPill status="demo">Demo fallback active</StatusPill>
+              ) : null}
+              <StatusPill status={opaStatus}>
+                OPA {healthQuery.data?.checks.opa.detail ?? "checking"}
+              </StatusPill>
+            </div>
+            <h1 className="mt-2 max-w-5xl text-4xl font-semibold leading-none tracking-tight text-foreground md:text-6xl">
+              Policy control plane
+            </h1>
+            <p className="mt-4 max-w-3xl text-base leading-7 text-muted-foreground">
+              Author raw Rego policies, publish OPA bundles, issue service
+              clients, and test authorization decisions from one production
+              operator surface.
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+            <div className={metricClassName}>
+              <p className={metricLabelClassName}>Workspace</p>
+              <p className="mt-2 truncate text-xl font-semibold text-foreground">
+                {viewer.organization?.name ?? "No workspace"}
+              </p>
+            </div>
+            <div className={metricClassName}>
+              <p className={metricLabelClassName}>Operator role</p>
+              <p className={metricValueClassName}>{viewer.role}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(12rem,1fr))]">
+          <div className={metricClassName}>
+            <p className={metricLabelClassName}>Policies</p>
+            <p className={metricValueClassName}>
+              {policiesQuery.isPending ? "..." : policies.length}
+            </p>
+          </div>
+          <div className={metricClassName}>
+            <p className={metricLabelClassName}>Published</p>
+            <p className={metricValueClassName}>
+              {policiesQuery.isPending ? "..." : publishedCount}
+            </p>
+          </div>
+          <div className={metricClassName}>
+            <p className={metricLabelClassName}>Service clients</p>
+            <p className={metricValueClassName}>
+              {clientsQuery.isPending ? "..." : clients.length}
+            </p>
+          </div>
+          <div className={metricClassName}>
+            <p className={metricLabelClassName}>Last decision</p>
+            <p className={metricValueClassName}>
+              {decisionResult
+                ? decisionResult.allowed
+                  ? "Allow"
+                  : "Deny"
+                : "Ready"}
+            </p>
+          </div>
+        </section>
+
+        {isDemoMode ? (
+          <Alert>
+            <AlertTriangleIcon />
+            <AlertTitle>Demo data is filling the empty console</AlertTitle>
+            <AlertDescription>
+              Lists are labeled fallback data until live policies or service
+              clients exist. Create, publish, revoke, and decision-test actions
+              still call the real API.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {notice ? (
+          <Alert>
+            <CheckCircle2Icon />
+            <AlertTitle>Console updated</AlertTitle>
+            <AlertDescription>{notice}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {actionError ? (
+          <Alert variant="destructive">
+            <AlertTriangleIcon />
+            <AlertTitle>Action failed</AlertTitle>
+            <AlertDescription>{actionError}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        <Tabs
+          value={activeTab}
+          onValueChange={(value: string | null) => {
+            if (value) {
+              setActiveTab(value as AccessTab);
+            }
+          }}
+          className="gap-4"
+        >
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl border border-border bg-card/80 p-1 group-data-horizontal/tabs:h-auto sm:grid-cols-4">
+            <TabsTrigger className="h-9 min-w-0 px-2" value="registry">
+              Policy Registry
+            </TabsTrigger>
+            <TabsTrigger className="h-9 min-w-0 px-2" value="versions">
+              Policy Detail
+            </TabsTrigger>
+            <TabsTrigger className="h-9 min-w-0 px-2" value="lab">
+              Decision Lab
+            </TabsTrigger>
+            <TabsTrigger className="h-9 min-w-0 px-2" value="clients">
+              Service Clients
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="registry">
+            <section className={panelClassName}>
+              <PanelTitle
+                eyebrow="Policies"
+                title="Policy Registry"
+                copy="One active policy per organization, resource type, and action."
+                action={
+                  <Button
+                    onClick={() => {
+                      setIsCreatePolicyOpen((open) => !open);
+                    }}
+                  >
+                    <PlusIcon data-icon="inline-start" />
+                    New policy
+                  </Button>
+                }
+              />
+              <div className={panelBodyClassName}>
+                {isCreatePolicyOpen ? (
+                  <PolicyCreateForm
+                    form={policyForm}
+                    isPending={createPolicyMutation.isPending}
+                    onChange={setPolicyForm}
+                    onSubmit={handleCreatePolicy}
+                  />
+                ) : null}
+
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <Input
+                    className="max-w-md"
+                    placeholder="Search by name, resource, or action"
+                    value={search}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                    }}
+                  />
+                  <Badge variant="outline">
+                    {useDemoPolicies ? "Demo policy set" : "Live policies"}
+                  </Badge>
+                </div>
+
+                {policiesQuery.isPending ? (
+                  <div className="grid gap-2">
+                    {Array.from({ length: 4 }).map((_, index) => (
+                      <Skeleton key={index} className="h-16 w-full" />
+                    ))}
+                  </div>
+                ) : filteredPolicies.length === 0 ? (
+                  <Empty className="border border-border">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <ShieldCheckIcon />
+                      </EmptyMedia>
+                      <EmptyTitle>No policies match this search</EmptyTitle>
+                      <EmptyDescription>
+                        Clear the filter or create a new policy for the target
+                        resource and action.
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <>
+                    <div className="grid gap-3 md:hidden">
+                      {filteredPolicies.map((policy) => {
+                        const selected = policy.id === selectedPolicy?.id;
+                        const detail =
+                          policy.id === selectedPolicyDetail?.policy.id
+                            ? selectedPolicyDetail
+                            : useDemoPolicies
+                              ? demoPolicyDetails[policy.id]
+                              : undefined;
+                        const version = detail
+                          ? getActiveVersion(policy, detail.versions)
+                          : null;
+
+                        return (
+                          <button
+                            key={policy.id}
+                            className={cn(
+                              "flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-background/70 p-3 text-left transition-colors hover:bg-muted/40",
+                              selected && "bg-muted/65",
+                            )}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPolicyId(policy.id);
+                              setActiveTab("versions");
+                            }}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-medium text-foreground">
+                                {policy.name}
+                              </p>
+                              <p className="mt-1 text-sm leading-5 text-muted-foreground">
+                                {policy.description ?? "No description"}
+                              </p>
+                            </div>
+                            <code className="w-fit max-w-full break-all rounded-md bg-muted px-2 py-1 text-xs">
+                              {policy.resourceType}/{policy.action}
+                            </code>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <Badge
+                                variant={getPolicyStatusVariant(
+                                  version?.status ?? "unpublished",
+                                )}
+                              >
+                                {version?.status ?? "unpublished"}
+                              </Badge>
+                              <span className="text-xs text-muted-foreground">
+                                {formatDateTime(policy.updatedAt)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="hidden overflow-x-auto md:block">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Policy</TableHead>
+                            <TableHead>Target</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Updated</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {filteredPolicies.map((policy) => {
+                            const selected = policy.id === selectedPolicy?.id;
+                            const detail =
+                              policy.id === selectedPolicyDetail?.policy.id
+                                ? selectedPolicyDetail
+                                : useDemoPolicies
+                                  ? demoPolicyDetails[policy.id]
+                                  : undefined;
+                            const version = detail
+                              ? getActiveVersion(policy, detail.versions)
+                              : null;
+
+                            return (
+                              <TableRow
+                                key={policy.id}
+                                className={cn(
+                                  "cursor-pointer",
+                                  selected && "bg-muted/65",
+                                )}
+                                onClick={() => {
+                                  setSelectedPolicyId(policy.id);
+                                  setActiveTab("versions");
+                                }}
+                              >
+                                <TableCell className="min-w-64">
+                                  <div className="flex flex-col gap-1">
+                                    <span className="font-medium text-foreground">
+                                      {policy.name}
+                                    </span>
+                                    <span className="max-w-xl truncate text-muted-foreground">
+                                      {policy.description ?? "No description"}
+                                    </span>
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  <code className="rounded-md bg-muted px-2 py-1 text-xs">
+                                    {policy.resourceType}/{policy.action}
+                                  </code>
+                                </TableCell>
+                                <TableCell>
+                                  <Badge
+                                    variant={getPolicyStatusVariant(
+                                      version?.status ?? "unpublished",
+                                    )}
+                                  >
+                                    {version?.status ?? "unpublished"}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="text-muted-foreground">
+                                  {formatDateTime(policy.updatedAt)}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+          </TabsContent>
+
+          <TabsContent value="versions">
+            <PolicyDetailPanel
+              activeVersion={activeVersion}
+              detail={selectedPolicyDetail}
+              isDemo={useDemoPolicies}
+              isLoading={
+                Boolean(selectedPolicy) &&
+                !useDemoPolicies &&
+                policyDetailQuery.isPending
+              }
+              isPublishPending={publishVersionMutation.isPending}
+              isRollbackPending={rollbackMutation.isPending}
+              isVersionPending={createVersionMutation.isPending}
+              versionSource={versionSource}
+              onPublish={(policyId, versionId) => {
+                setNotice(null);
+                setActionError(null);
+                publishVersionMutation.mutate({ policyId, versionId });
+              }}
+              onRollback={(policyId) => {
+                setNotice(null);
+                setActionError(null);
+                rollbackMutation.mutate(policyId);
+              }}
+              onVersionSourceChange={setVersionSource}
+              onVersionSubmit={handleCreateVersion}
+            />
+          </TabsContent>
+
+          <TabsContent value="lab">
+            <DecisionLab
+              decisionForm={decisionForm}
+              decisionResult={decisionResult}
+              decisionSource={decisionSource}
+              isPending={evaluateDecisionMutation.isPending}
+              onChange={setDecisionForm}
+              onSubmit={handleEvaluateDecision}
+            />
+          </TabsContent>
+
+          <TabsContent value="clients">
+            <ServiceClientsPanel
+              clients={clients}
+              createdToken={createdToken}
+              isCreatePending={createClientMutation.isPending}
+              isDemo={useDemoClients}
+              isLoading={clientsQuery.isPending}
+              isRevokePending={revokeClientMutation.isPending}
+              name={clientName}
+              onCopyToken={() => {
+                if (createdToken) {
+                  void navigator.clipboard?.writeText(createdToken);
+                  setNotice("Token copied to clipboard.");
+                }
+              }}
+              onNameChange={setClientName}
+              onRevoke={(clientId) => {
+                setNotice(null);
+                setActionError(null);
+                revokeClientMutation.mutate(clientId);
+              }}
+              onSubmit={handleCreateClient}
+            />
+          </TabsContent>
+        </Tabs>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+function PolicyCreateForm({
+  form,
+  isPending,
+  onChange,
+  onSubmit,
+}: {
+  form: CreatePolicyInput;
+  isPending: boolean;
+  onChange: (form: CreatePolicyInput) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form
+      className="grid gap-4 rounded-xl border border-border bg-background/65 p-4"
+      onSubmit={onSubmit}
+    >
+      <div className="grid gap-4 lg:grid-cols-2">
+        <FieldGroup className="gap-4">
+          <Field>
+            <FieldLabel htmlFor="policy-name">Name</FieldLabel>
+            <Input
+              id="policy-name"
+              value={form.name}
+              onChange={(event) =>
+                onChange({ ...form, name: event.target.value })
+              }
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="policy-description">Description</FieldLabel>
+            <Input
+              id="policy-description"
+              value={form.description ?? ""}
+              onChange={(event) =>
+                onChange({ ...form, description: event.target.value })
+              }
+            />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="policy-resource">Resource type</FieldLabel>
+              <Input
+                id="policy-resource"
+                value={form.resourceType}
+                onChange={(event) =>
+                  onChange({ ...form, resourceType: event.target.value })
+                }
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="policy-action">Action</FieldLabel>
+              <Input
+                id="policy-action"
+                value={form.action}
+                onChange={(event) =>
+                  onChange({ ...form, action: event.target.value })
+                }
+              />
+            </Field>
+          </div>
+        </FieldGroup>
+        <Field>
+          <FieldLabel htmlFor="policy-rego">Initial Rego module</FieldLabel>
+          <FieldDescription>
+            Package must start with gatekeeper.policies and expose allow.
+          </FieldDescription>
+          <Textarea
+            id="policy-rego"
+            className="min-h-72 font-mono text-xs leading-5"
+            value={form.regoSource}
+            onChange={(event) =>
+              onChange({ ...form, regoSource: event.target.value })
+            }
+          />
+        </Field>
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="submit" disabled={isPending}>
+          {isPending ? <Spinner data-icon="inline-start" /> : null}
+          Create policy
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function PolicyDetailPanel({
+  activeVersion,
+  detail,
+  isDemo,
+  isLoading,
+  isPublishPending,
+  isRollbackPending,
+  isVersionPending,
+  versionSource,
+  onPublish,
+  onRollback,
+  onVersionSourceChange,
+  onVersionSubmit,
+}: {
+  activeVersion: PolicyVersionDto | null;
+  detail: PolicyDetailDto | undefined;
+  isDemo: boolean;
+  isLoading: boolean;
+  isPublishPending: boolean;
+  isRollbackPending: boolean;
+  isVersionPending: boolean;
+  versionSource: string;
+  onPublish: (policyId: string, versionId: string) => void;
+  onRollback: (policyId: string) => void;
+  onVersionSourceChange: (value: string) => void;
+  onVersionSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  if (isLoading) {
+    return (
+      <section className={panelClassName}>
+        <PanelTitle
+          title="Policy Detail"
+          copy="Loading the selected policy and versions."
+        />
+        <div className={panelBodyClassName}>
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-64 w-full" />
+        </div>
+      </section>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <section className={panelClassName}>
+        <PanelTitle
+          title="Policy Detail"
+          copy="Select a policy from the registry to inspect versions."
+        />
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <ShieldCheckIcon />
+            </EmptyMedia>
+            <EmptyTitle>No policy selected</EmptyTitle>
+            <EmptyDescription>
+              Choose a policy to view Rego source, version history, and bundle
+              publishing actions.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </section>
+    );
+  }
+
+  return (
+    <section className={panelClassName}>
+      <PanelTitle
+        eyebrow="Selected policy"
+        title={detail.policy.name}
+        copy={`${detail.policy.resourceType} / ${detail.policy.action}`}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              disabled={isDemo || isRollbackPending}
+              onClick={() => onRollback(detail.policy.id)}
+            >
+              {isRollbackPending ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <RotateCcwIcon data-icon="inline-start" />
+              )}
+              Rollback
+            </Button>
+          </div>
+        }
+      />
+      <div className={panelBodyClassName}>
+        {isDemo ? (
+          <Alert>
+            <AlertTriangleIcon />
+            <AlertTitle>Version actions need live data</AlertTitle>
+            <AlertDescription>
+              Demo Rego is inspectable, but publishing and rollback are disabled
+              until this policy exists in the backend.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,0.82fr)_minmax(22rem,0.38fr)]">
+          <div className="flex flex-col gap-3 rounded-xl border border-border bg-background/65 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className={metricLabelClassName}>Active Rego</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {activeVersion
+                    ? `${activeVersion.packageName} · v${activeVersion.version}`
+                    : "No published version"}
+                </p>
+              </div>
+              <Badge
+                variant={getPolicyStatusVariant(
+                  activeVersion?.status ?? "unpublished",
+                )}
+              >
+                {activeVersion?.status ?? "unpublished"}
+              </Badge>
+            </div>
+            <pre className="max-h-[34rem] overflow-auto rounded-lg border border-border bg-slate-950 p-4 font-mono text-xs leading-6 text-slate-100">
+              {activeVersion?.regoSource ?? "No active Rego source yet."}
+            </pre>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <div className="rounded-xl border border-border bg-background/65">
+              <div className="border-b border-border p-4">
+                <p className={titleClassName}>Version history</p>
+                <p className={copyClassName}>
+                  Drafts become active when published into the OPA bundle.
+                </p>
+              </div>
+              <div className="flex flex-col">
+                {detail.versions.map((version) => (
+                  <div
+                    key={version.id}
+                    className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">
+                        Version {version.version}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {formatDateTime(version.publishedAt)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={getPolicyStatusVariant(version.status)}>
+                        {version.status}
+                      </Badge>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="secondary"
+                              size="icon-sm"
+                              disabled={
+                                isDemo ||
+                                version.status === "published" ||
+                                isPublishPending
+                              }
+                              onClick={() =>
+                                onPublish(version.policyId, version.id)
+                              }
+                            />
+                          }
+                        >
+                          {isPublishPending ? <Spinner /> : <UploadCloudIcon />}
+                          <span className="sr-only">Publish version</span>
+                        </TooltipTrigger>
+                        <TooltipContent>Publish this draft</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <form
+              className="flex flex-col gap-3 rounded-xl border border-border bg-background/65 p-4"
+              onSubmit={onVersionSubmit}
+            >
+              <Field>
+                <FieldLabel htmlFor="new-version-rego">
+                  Create draft version
+                </FieldLabel>
+                <FieldDescription>
+                  Edit the source, save as a draft, then publish it.
+                </FieldDescription>
+                <Textarea
+                  id="new-version-rego"
+                  className="min-h-64 font-mono text-xs leading-5"
+                  value={versionSource}
+                  onChange={(event) =>
+                    onVersionSourceChange(event.target.value)
+                  }
+                />
+              </Field>
+              <Button type="submit" disabled={isDemo || isVersionPending}>
+                {isVersionPending ? <Spinner data-icon="inline-start" /> : null}
+                Save draft
+              </Button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DecisionLab({
+  decisionForm,
+  decisionResult,
+  decisionSource,
+  isPending,
+  onChange,
+  onSubmit,
+}: {
+  decisionForm: DecisionForm;
+  decisionResult: AccessDecisionResultDto | null;
+  decisionSource: DecisionSource;
+  isPending: boolean;
+  onChange: (form: DecisionForm) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <section className={panelClassName}>
+      <PanelTitle
+        eyebrow="OPA decision input"
+        title="Decision Lab"
+        copy="Normalize subject, resource, action, and context before calling the decision API."
+        action={
+          decisionResult ? (
+            <Badge variant={decisionResult.allowed ? "default" : "destructive"}>
+              {decisionResult.allowed ? "Allowed" : "Denied"}
+            </Badge>
+          ) : null
+        }
+      />
+      <div className={panelBodyClassName}>
+        <form className="grid gap-4 xl:grid-cols-2" onSubmit={onSubmit}>
+          <FieldGroup className="gap-4 rounded-xl border border-border bg-background/65 p-4">
+            <div>
+              <p className={titleClassName}>Subject</p>
+              <p className={copyClassName}>
+                Who is trying to perform the action.
+              </p>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="subject-id">Subject id</FieldLabel>
+              <Input
+                id="subject-id"
+                value={decisionForm.subjectId}
+                onChange={(event) =>
+                  onChange({ ...decisionForm, subjectId: event.target.value })
+                }
+              />
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="subject-role">Role</FieldLabel>
+                <Select
+                  value={decisionForm.subjectRole}
+                  onValueChange={(value: string | null) => {
+                    if (value) {
+                      onChange({
+                        ...decisionForm,
+                        subjectRole: value as DecisionForm["subjectRole"],
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger id="subject-role">
+                    <SelectValue placeholder="Select role" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {ACTIVE_ROLES.map((role) => (
+                        <SelectItem key={role} value={role}>
+                          {role}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="null">No role</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="subject-email">Email</FieldLabel>
+                <Input
+                  id="subject-email"
+                  type="email"
+                  value={decisionForm.subjectEmail}
+                  onChange={(event) =>
+                    onChange({
+                      ...decisionForm,
+                      subjectEmail: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="subject-attributes">
+                Subject attributes
+              </FieldLabel>
+              <Textarea
+                id="subject-attributes"
+                className="min-h-36 font-mono text-xs leading-5"
+                value={decisionForm.subjectAttributes}
+                onChange={(event) =>
+                  onChange({
+                    ...decisionForm,
+                    subjectAttributes: event.target.value,
+                  })
+                }
+              />
+            </Field>
+          </FieldGroup>
+
+          <FieldGroup className="gap-4 rounded-xl border border-border bg-background/65 p-4">
+            <div>
+              <p className={titleClassName}>Resource</p>
+              <p className={copyClassName}>What is being accessed and how.</p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="resource-type">Resource type</FieldLabel>
+                <Input
+                  id="resource-type"
+                  value={decisionForm.resourceType}
+                  onChange={(event) =>
+                    onChange({
+                      ...decisionForm,
+                      resourceType: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="decision-action">Action</FieldLabel>
+                <Input
+                  id="decision-action"
+                  value={decisionForm.action}
+                  onChange={(event) =>
+                    onChange({ ...decisionForm, action: event.target.value })
+                  }
+                />
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="resource-id">Resource id</FieldLabel>
+                <Input
+                  id="resource-id"
+                  value={decisionForm.resourceId}
+                  onChange={(event) =>
+                    onChange({
+                      ...decisionForm,
+                      resourceId: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="resource-owner">Owner id</FieldLabel>
+                <Input
+                  id="resource-owner"
+                  placeholder="optional"
+                  value={decisionForm.resourceOwnerId}
+                  onChange={(event) =>
+                    onChange({
+                      ...decisionForm,
+                      resourceOwnerId: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="resource-attributes">
+                Resource attributes
+              </FieldLabel>
+              <Textarea
+                id="resource-attributes"
+                className="min-h-36 font-mono text-xs leading-5"
+                value={decisionForm.resourceAttributes}
+                onChange={(event) =>
+                  onChange({
+                    ...decisionForm,
+                    resourceAttributes: event.target.value,
+                  })
+                }
+              />
+            </Field>
+          </FieldGroup>
+
+          <div className="xl:col-span-2">
+            <div className="grid gap-4 rounded-xl border border-border bg-background/65 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+              <FieldGroup className="gap-4">
+                <div>
+                  <p className={titleClassName}>Context</p>
+                  <p className={copyClassName}>
+                    Request metadata that OPA can inspect.
+                  </p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="context-method">Method</FieldLabel>
+                    <Input
+                      id="context-method"
+                      value={decisionForm.method}
+                      onChange={(event) =>
+                        onChange({
+                          ...decisionForm,
+                          method: event.target.value,
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="context-path">Path</FieldLabel>
+                    <Input
+                      id="context-path"
+                      value={decisionForm.path}
+                      onChange={(event) =>
+                        onChange({ ...decisionForm, path: event.target.value })
+                      }
+                    />
+                  </Field>
+                </div>
+                <Field>
+                  <FieldLabel htmlFor="context-attributes">
+                    Context attributes
+                  </FieldLabel>
+                  <Textarea
+                    id="context-attributes"
+                    className="min-h-32 font-mono text-xs leading-5"
+                    value={decisionForm.contextAttributes}
+                    onChange={(event) =>
+                      onChange({
+                        ...decisionForm,
+                        contextAttributes: event.target.value,
+                      })
+                    }
+                  />
+                </Field>
+                <Button type="submit" disabled={isPending}>
+                  {isPending ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <PlayIcon data-icon="inline-start" />
+                  )}
+                  Run decision
+                </Button>
+              </FieldGroup>
+
+              <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className={titleClassName}>Result</p>
+                    <p className={copyClassName}>
+                      {decisionSource === "demo"
+                        ? "Labeled simulation for presentation continuity."
+                        : "Returned by the Gatekeeper decision API."}
+                    </p>
+                  </div>
+                  {decisionSource ? (
+                    <Badge variant="outline">
+                      {decisionSource === "demo" ? "Demo result" : "Live API"}
+                    </Badge>
+                  ) : null}
+                </div>
+
+                {decisionResult ? (
+                  <div className="grid gap-3">
+                    <div
+                      className={cn(
+                        "rounded-xl border p-4",
+                        decisionResult.allowed
+                          ? "border-teal-500/25 bg-teal-500/10"
+                          : "border-destructive/25 bg-destructive/10",
+                      )}
+                    >
+                      <p className="text-sm font-semibold text-foreground">
+                        {decisionResult.allowed ? "Allowed" : "Denied"}
+                      </p>
+                      <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                        {decisionResult.reason}
+                      </p>
+                    </div>
+                    <dl className="grid gap-2 text-sm">
+                      <DecisionDatum
+                        label="Decision id"
+                        value={decisionResult.decisionId}
+                      />
+                      <DecisionDatum
+                        label="Policy"
+                        value={decisionResult.policyId ?? "baseline/none"}
+                      />
+                      <DecisionDatum
+                        label="Latency"
+                        value={`${decisionResult.opaLatencyMs}ms`}
+                      />
+                      <DecisionDatum
+                        label="Evaluated"
+                        value={formatDateTime(decisionResult.evaluatedAt)}
+                      />
+                    </dl>
+                  </div>
+                ) : (
+                  <Empty className="border border-border">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <PlayIcon />
+                      </EmptyMedia>
+                      <EmptyTitle>No decision yet</EmptyTitle>
+                      <EmptyDescription>
+                        Run the normalized request through OPA to see the
+                        decision payload.
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                )}
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+function ServiceClientsPanel({
+  clients,
+  createdToken,
+  isCreatePending,
+  isDemo,
+  isLoading,
+  isRevokePending,
+  name,
+  onCopyToken,
+  onNameChange,
+  onRevoke,
+  onSubmit,
+}: {
+  clients: AccessClientDto[];
+  createdToken: string | null;
+  isCreatePending: boolean;
+  isDemo: boolean;
+  isLoading: boolean;
+  isRevokePending: boolean;
+  name: string;
+  onCopyToken: () => void;
+  onNameChange: (value: string) => void;
+  onRevoke: (clientId: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <section className={panelClassName}>
+      <PanelTitle
+        eyebrow="API authentication"
+        title="Service Clients"
+        copy="Issue hashed bearer tokens for backend services that call the decision API."
+      />
+      <div className={panelBodyClassName}>
+        <form
+          className="grid gap-4 rounded-xl border border-border bg-background/65 p-4 md:grid-cols-[minmax(0,1fr)_auto]"
+          onSubmit={onSubmit}
+        >
+          <Field>
+            <FieldLabel htmlFor="client-name">Client name</FieldLabel>
+            <FieldDescription>
+              Plaintext tokens are shown once after creation.
+            </FieldDescription>
+            <Input
+              id="client-name"
+              value={name}
+              onChange={(event) => onNameChange(event.target.value)}
+            />
+          </Field>
+          <div className="flex items-end">
+            <Button type="submit" disabled={isCreatePending}>
+              {isCreatePending ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <KeyRoundIcon data-icon="inline-start" />
+              )}
+              Create client
+            </Button>
+          </div>
+        </form>
+
+        {createdToken ? (
+          <Alert>
+            <KeyRoundIcon />
+            <AlertTitle>Copy this token now</AlertTitle>
+            <AlertDescription>
+              <span className="mt-2 flex flex-col gap-2">
+                <code className="break-all rounded-lg bg-muted px-3 py-2 text-xs">
+                  {createdToken}
+                </code>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-fit"
+                  onClick={onCopyToken}
+                >
+                  <CopyIcon data-icon="inline-start" />
+                  Copy token
+                </Button>
+              </span>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {isDemo ? (
+          <Alert>
+            <AlertTriangleIcon />
+            <AlertTitle>Demo client is illustrative</AlertTitle>
+            <AlertDescription>
+              The listed fallback client is not persisted. Create a real client
+              to receive a usable token.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {isLoading ? (
+          <div className="grid gap-2">
+            {Array.from({ length: 3 }).map((_, index) => (
+              <Skeleton key={index} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : clients.length === 0 ? (
+          <Empty className="border border-border">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <KeyRoundIcon />
+              </EmptyMedia>
+              <EmptyTitle>No service clients</EmptyTitle>
+              <EmptyDescription>
+                Create one for backend services that need to evaluate access
+                decisions.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Token prefix</TableHead>
+                <TableHead>Last used</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {clients.map((client) => (
+                <TableRow key={client.id}>
+                  <TableCell className="font-medium">{client.name}</TableCell>
+                  <TableCell>
+                    <code className="rounded-md bg-muted px-2 py-1 text-xs">
+                      {client.tokenPrefix}
+                    </code>
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {formatDateTime(client.lastUsedAt)}
+                  </TableCell>
+                  <TableCell>
+                    <Badge
+                      variant={client.revokedAt ? "destructive" : "default"}
+                    >
+                      {client.revokedAt ? "revoked" : "active"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={
+                        isDemo || isRevokePending || Boolean(client.revokedAt)
+                      }
+                      onClick={() => onRevoke(client.id)}
+                    >
+                      {isRevokePending ? (
+                        <Spinner data-icon="inline-start" />
+                      ) : (
+                        <Trash2Icon data-icon="inline-start" />
+                      )}
+                      Revoke
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DecisionDatum({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid gap-1 rounded-lg border border-border bg-background/70 p-3">
+      <dt className={metricLabelClassName}>{label}</dt>
+      <dd className="break-all font-mono text-xs text-foreground">{value}</dd>
+    </div>
+  );
+}
+
+const buildDecisionInput = (
+  form: DecisionForm,
+  organizationId: string,
+): AccessDecisionInput => ({
+  organizationId,
+  subject: {
+    id: form.subjectId.trim() || null,
+    role: form.subjectRole === "null" ? null : form.subjectRole,
+    email: form.subjectEmail.trim() || null,
+    attributes: parseJsonRecord("Subject attributes", form.subjectAttributes),
+  },
+  resource: {
+    type: form.resourceType.trim(),
+    id: form.resourceId.trim() || null,
+    ownerId: form.resourceOwnerId.trim() || null,
+    attributes: parseJsonRecord("Resource attributes", form.resourceAttributes),
+  },
+  action: form.action.trim(),
+  context: {
+    requestId: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    ipAddress: "127.0.0.1",
+    userAgent: "gatekeeper-demo-console",
+    method: form.method.trim() || null,
+    path: form.path.trim() || null,
+    attributes: parseJsonRecord("Context attributes", form.contextAttributes),
+  },
+});
+
+const createDemoDecisionResult = (
+  form: DecisionForm,
+  policy: PolicyDto | undefined,
+): AccessDecisionResultDto => {
+  const subjectAttributes = parseJsonRecord(
+    "Subject attributes",
+    form.subjectAttributes,
+  );
+  const allowed =
+    form.subjectRole === "owner" ||
+    (form.subjectRole === "admin" &&
+      (subjectAttributes.department === "security" ||
+        subjectAttributes.clearance === "high"));
+
+  return {
+    allowed,
+    reason: allowed
+      ? "Demo policy allowed this request for an elevated security operator"
+      : "Demo policy denied this request because the subject lacks elevated security attributes",
+    decisionId: crypto.randomUUID(),
+    policyId: policy?.id ?? null,
+    policyVersionId: policy?.activeVersionId ?? null,
+    evaluatedAt: new Date().toISOString(),
+    opaLatencyMs: 2.4,
+  };
+};

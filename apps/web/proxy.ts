@@ -2,7 +2,12 @@ import { getSessionCookie } from "better-auth/cookies";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-const protectedPrefixes = ["/users", "/health", "/onboarding"];
+const protectedPrefixes = [
+  "/access-control",
+  "/users",
+  "/health",
+  "/onboarding",
+];
 const authRoutes = ["/sign-in", "/sign-up", "/forgot-password"];
 
 const getSafeRedirectPath = (value: string | null) =>
@@ -38,6 +43,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     "/users/:path*",
+    "/access-control/:path*",
     "/health/:path*",
     "/onboarding/:path*",
     "/sign-in",
