@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from "zod";
 
 const optionalUrl = z
   .string()
@@ -20,7 +20,7 @@ const FeatureFlagOverridesSchema = z.object({
 
 export const AsyncPlatformEnvSchema = z.object({
   REDIS_URL: optionalUrl,
-  REDIS_PREFIX: z.string().trim().min(1).default('acme-platform'),
+  REDIS_PREFIX: z.string().trim().min(1).default("acme-platform"),
   FEATURE_FLAGS_JSON: optionalString,
 });
 
