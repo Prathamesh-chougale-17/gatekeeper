@@ -1,6 +1,6 @@
-import { z } from 'zod';
+import { z } from "zod";
 
-export const AuthRoleSchema = z.enum(['owner', 'admin', 'member']);
+export const AuthRoleSchema = z.enum(["owner", "admin", "member"]);
 
 export const UserDtoSchema = z.object({
   id: z.uuid(),
@@ -43,9 +43,15 @@ export const PendingInvitationDtoSchema = z.object({
 });
 
 export const AuditEventTypeSchema = z.enum([
-  'organization.created',
-  'invitation.created',
-  'invitation.accepted',
+  "organization.created",
+  "invitation.created",
+  "invitation.accepted",
+  "policy.created",
+  "policy.version.created",
+  "policy.version.published",
+  "policy.rollback",
+  "access-client.created",
+  "access-client.revoked",
 ]);
 
 export const WebhookEventTypeSchema = AuditEventTypeSchema;
@@ -91,6 +97,153 @@ export const WebhookEndpointListDtoSchema = z.object({
   items: z.array(WebhookEndpointDtoSchema),
 });
 
+const AttributeRecordSchema = z.record(z.string(), z.unknown()).default({});
+
+export const PolicyVersionStatusSchema = z.enum([
+  "draft",
+  "published",
+  "archived",
+  "failed",
+]);
+
+export const PolicyDtoSchema = z.object({
+  id: z.uuid(),
+  organizationId: z.uuid(),
+  name: z.string().min(1),
+  description: z.string().nullable(),
+  resourceType: z.string().min(1),
+  action: z.string().min(1),
+  activeVersionId: z.uuid().nullable(),
+  createdBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+export const PolicyVersionDtoSchema = z.object({
+  id: z.uuid(),
+  policyId: z.uuid(),
+  version: z.number().int().positive(),
+  status: PolicyVersionStatusSchema,
+  packageName: z.string().min(1),
+  regoSource: z.string().min(1),
+  tests: z.array(z.unknown()).default([]),
+  validationError: z.string().nullable(),
+  publishedAt: z.iso.datetime().nullable(),
+  createdBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+export const PolicyListDtoSchema = z.object({
+  items: z.array(PolicyDtoSchema),
+});
+
+export const PolicyDetailDtoSchema = z.object({
+  policy: PolicyDtoSchema,
+  versions: z.array(PolicyVersionDtoSchema),
+});
+
+export const CreatePolicyInputSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(500).optional(),
+  resourceType: z.string().trim().min(1).max(120),
+  action: z.string().trim().min(1).max(80),
+  regoSource: z.string().trim().min(1),
+  tests: z.array(z.unknown()).default([]),
+});
+
+export const CreatePolicyVersionInputSchema = z.object({
+  regoSource: z.string().trim().min(1),
+  tests: z.array(z.unknown()).default([]),
+});
+
+export const PublishPolicyVersionResultDtoSchema = z.object({
+  policy: PolicyDtoSchema,
+  version: PolicyVersionDtoSchema,
+  bundle: z.object({
+    id: z.uuid(),
+    organizationId: z.uuid(),
+    bundleVersion: z.number().int().positive(),
+    checksum: z.string().min(1),
+    etag: z.string().min(1),
+    createdAt: z.iso.datetime(),
+  }),
+});
+
+export const RollbackPolicyResultDtoSchema =
+  PublishPolicyVersionResultDtoSchema;
+
+export const AccessClientDtoSchema = z.object({
+  id: z.uuid(),
+  organizationId: z.uuid(),
+  name: z.string().min(1),
+  tokenPrefix: z.string().min(1),
+  lastUsedAt: z.iso.datetime().nullable(),
+  revokedAt: z.iso.datetime().nullable(),
+  createdBy: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+export const AccessClientListDtoSchema = z.object({
+  items: z.array(AccessClientDtoSchema),
+});
+
+export const CreateAccessClientInputSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+});
+
+export const CreateAccessClientResultDtoSchema = z.object({
+  client: AccessClientDtoSchema,
+  token: z.string().min(1),
+});
+
+export const DeleteAccessClientResultDtoSchema = z.object({
+  clientId: z.uuid(),
+});
+
+export const DecisionSubjectSchema = z.object({
+  id: z.string().min(1).nullable(),
+  role: AuthRoleSchema.nullable(),
+  email: z.string().email().nullable(),
+  attributes: AttributeRecordSchema,
+});
+
+export const DecisionResourceSchema = z.object({
+  type: z.string().min(1),
+  id: z.string().min(1).nullable(),
+  ownerId: z.string().min(1).nullable(),
+  attributes: AttributeRecordSchema,
+});
+
+export const DecisionContextSchema = z.object({
+  requestId: z.string().nullable(),
+  timestamp: z.iso.datetime(),
+  ipAddress: z.string().nullable(),
+  userAgent: z.string().nullable(),
+  method: z.string().nullable(),
+  path: z.string().nullable(),
+  attributes: AttributeRecordSchema,
+});
+
+export const AccessDecisionInputSchema = z.object({
+  organizationId: z.uuid(),
+  subject: DecisionSubjectSchema,
+  resource: DecisionResourceSchema,
+  action: z.string().min(1),
+  context: DecisionContextSchema,
+});
+
+export const AccessDecisionResultDtoSchema = z.object({
+  allowed: z.boolean(),
+  reason: z.string(),
+  decisionId: z.uuid(),
+  policyId: z.uuid().nullable(),
+  policyVersionId: z.uuid().nullable(),
+  evaluatedAt: z.iso.datetime(),
+  opaLatencyMs: z.number().nonnegative(),
+});
+
 export const CurrentUserDtoSchema = z.object({
   user: UserDtoSchema,
   organization: ActiveOrganizationDtoSchema.nullable(),
@@ -114,10 +267,10 @@ export const InvitationPreviewDtoSchema = z.object({
 });
 
 export const OnboardingNextStepSchema = z.enum([
-  'ready',
-  'join-invitation',
-  'select-workspace',
-  'create-workspace',
+  "ready",
+  "join-invitation",
+  "select-workspace",
+  "create-workspace",
 ]);
 
 export const OnboardingStateDtoSchema = z.object({
@@ -155,7 +308,7 @@ export const CreateInvitationInputSchema = z.object({
     .trim()
     .email()
     .transform((value) => value.toLowerCase()),
-  role: AuthRoleSchema.default('member'),
+  role: AuthRoleSchema.default("member"),
 });
 
 export const CreateWebhookEndpointInputSchema = z.object({
@@ -173,7 +326,10 @@ export const CreateOrganizationInputSchema = z.object({
     .trim()
     .min(2)
     .max(80)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Organization slug must be kebab-case'),
+    .regex(
+      /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+      "Organization slug must be kebab-case",
+    ),
 });
 
 export const CreateWorkspaceInputSchema = CreateOrganizationInputSchema;
@@ -223,7 +379,7 @@ export const ResetPasswordInputSchema = z.object({
 });
 
 export const HealthCheckSchema = z.object({
-  status: z.enum(['up', 'degraded', 'down']),
+  status: z.enum(["up", "degraded", "down"]),
   detail: z.string(),
 });
 
@@ -237,12 +393,15 @@ export const HealthDtoSchema = z.object({
     api: HealthCheckSchema,
     database: HealthCheckSchema,
     observability: HealthCheckSchema,
+    opa: HealthCheckSchema,
   }),
 });
 
 export type UserDto = z.infer<typeof UserDtoSchema>;
 export type AuthRole = z.infer<typeof AuthRoleSchema>;
-export type OrganizationSummaryDto = z.infer<typeof OrganizationSummaryDtoSchema>;
+export type OrganizationSummaryDto = z.infer<
+  typeof OrganizationSummaryDtoSchema
+>;
 export type ActiveOrganizationDto = z.infer<typeof ActiveOrganizationDtoSchema>;
 export type OrganizationMemberDto = z.infer<typeof OrganizationMemberDtoSchema>;
 export type PendingInvitationDto = z.infer<typeof PendingInvitationDtoSchema>;
@@ -252,7 +411,42 @@ export type AuditActorDto = z.infer<typeof AuditActorDtoSchema>;
 export type AuditLogEntryDto = z.infer<typeof AuditLogEntryDtoSchema>;
 export type AuditLogListDto = z.infer<typeof AuditLogListDtoSchema>;
 export type WebhookEndpointDto = z.infer<typeof WebhookEndpointDtoSchema>;
-export type WebhookEndpointListDto = z.infer<typeof WebhookEndpointListDtoSchema>;
+export type WebhookEndpointListDto = z.infer<
+  typeof WebhookEndpointListDtoSchema
+>;
+export type PolicyVersionStatus = z.infer<typeof PolicyVersionStatusSchema>;
+export type PolicyDto = z.infer<typeof PolicyDtoSchema>;
+export type PolicyVersionDto = z.infer<typeof PolicyVersionDtoSchema>;
+export type PolicyListDto = z.infer<typeof PolicyListDtoSchema>;
+export type PolicyDetailDto = z.infer<typeof PolicyDetailDtoSchema>;
+export type CreatePolicyInput = z.infer<typeof CreatePolicyInputSchema>;
+export type CreatePolicyVersionInput = z.infer<
+  typeof CreatePolicyVersionInputSchema
+>;
+export type PublishPolicyVersionResultDto = z.infer<
+  typeof PublishPolicyVersionResultDtoSchema
+>;
+export type RollbackPolicyResultDto = z.infer<
+  typeof RollbackPolicyResultDtoSchema
+>;
+export type AccessClientDto = z.infer<typeof AccessClientDtoSchema>;
+export type AccessClientListDto = z.infer<typeof AccessClientListDtoSchema>;
+export type CreateAccessClientInput = z.infer<
+  typeof CreateAccessClientInputSchema
+>;
+export type CreateAccessClientResultDto = z.infer<
+  typeof CreateAccessClientResultDtoSchema
+>;
+export type DeleteAccessClientResultDto = z.infer<
+  typeof DeleteAccessClientResultDtoSchema
+>;
+export type DecisionSubject = z.infer<typeof DecisionSubjectSchema>;
+export type DecisionResource = z.infer<typeof DecisionResourceSchema>;
+export type DecisionContext = z.infer<typeof DecisionContextSchema>;
+export type AccessDecisionInput = z.infer<typeof AccessDecisionInputSchema>;
+export type AccessDecisionResultDto = z.infer<
+  typeof AccessDecisionResultDtoSchema
+>;
 export type CurrentUserDto = z.infer<typeof CurrentUserDtoSchema>;
 export type UsersWorkspaceDto = z.infer<typeof UsersWorkspaceDtoSchema>;
 export type InvitationPreviewDto = z.infer<typeof InvitationPreviewDtoSchema>;
@@ -261,16 +455,32 @@ export type OnboardingStateDto = z.infer<typeof OnboardingStateDtoSchema>;
 export type SignInInput = z.infer<typeof SignInInputSchema>;
 export type AccountSignUpInput = z.infer<typeof AccountSignUpInputSchema>;
 export type CreateInvitationInput = z.infer<typeof CreateInvitationInputSchema>;
-export type CreateWebhookEndpointInput = z.infer<typeof CreateWebhookEndpointInputSchema>;
-export type CreateOrganizationInput = z.infer<typeof CreateOrganizationInputSchema>;
+export type CreateWebhookEndpointInput = z.infer<
+  typeof CreateWebhookEndpointInputSchema
+>;
+export type CreateOrganizationInput = z.infer<
+  typeof CreateOrganizationInputSchema
+>;
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
-export type CreateOrganizationResultDto = z.infer<typeof CreateOrganizationResultDtoSchema>;
-export type CreateWorkspaceResultDto = z.infer<typeof CreateWorkspaceResultDtoSchema>;
-export type CreateInvitationResultDto = z.infer<typeof CreateInvitationResultDtoSchema>;
-export type CreateWebhookEndpointResultDto = z.infer<typeof CreateWebhookEndpointResultDtoSchema>;
-export type DeleteWebhookEndpointResultDto = z.infer<typeof DeleteWebhookEndpointResultDtoSchema>;
+export type CreateOrganizationResultDto = z.infer<
+  typeof CreateOrganizationResultDtoSchema
+>;
+export type CreateWorkspaceResultDto = z.infer<
+  typeof CreateWorkspaceResultDtoSchema
+>;
+export type CreateInvitationResultDto = z.infer<
+  typeof CreateInvitationResultDtoSchema
+>;
+export type CreateWebhookEndpointResultDto = z.infer<
+  typeof CreateWebhookEndpointResultDtoSchema
+>;
+export type DeleteWebhookEndpointResultDto = z.infer<
+  typeof DeleteWebhookEndpointResultDtoSchema
+>;
 export type AcceptInvitationInput = z.infer<typeof AcceptInvitationInputSchema>;
-export type AcceptInvitationResultDto = z.infer<typeof AcceptInvitationResultDtoSchema>;
+export type AcceptInvitationResultDto = z.infer<
+  typeof AcceptInvitationResultDtoSchema
+>;
 export type ForgotPasswordInput = z.infer<typeof ForgotPasswordInputSchema>;
 export type ResetPasswordInput = z.infer<typeof ResetPasswordInputSchema>;
 export type HealthDto = z.infer<typeof HealthDtoSchema>;

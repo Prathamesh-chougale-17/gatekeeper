@@ -1,0 +1,20 @@
+services:
+  gatekeeper:
+    url: "${OPA_BUNDLE_BASE_URL}"
+    credentials:
+      bearer:
+        token: "${OPA_BUNDLE_TOKEN}"
+
+bundles:
+  gatekeeper:
+    service: gatekeeper
+    resource: /api/v1/opa/bundles/latest
+    polling:
+      min_delay_seconds: ${OPA_BUNDLE_POLL_SECONDS}
+      max_delay_seconds: ${OPA_BUNDLE_POLL_SECONDS}
+
+decision_logs:
+  console: true
+
+status:
+  console: true
