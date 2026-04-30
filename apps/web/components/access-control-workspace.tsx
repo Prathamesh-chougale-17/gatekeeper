@@ -1496,6 +1496,7 @@ export function AccessControlWorkspace({ viewer }: { viewer: CurrentUserDto }) {
               decisionResult={decisionResult}
               decisionSource={decisionSource}
               isPending={evaluateDecisionMutation.isPending}
+              members={members}
               onChange={setDecisionForm}
               onSubmit={handleEvaluateDecision}
             />
@@ -2896,6 +2897,7 @@ function DecisionLab({
   decisionResult,
   decisionSource,
   isPending,
+  members,
   onChange,
   onSubmit,
 }: {
@@ -2903,6 +2905,7 @@ function DecisionLab({
   decisionResult: AccessDecisionResultDto | null;
   decisionSource: DecisionSource;
   isPending: boolean;
+  members: OrganizationMemberDto[];
   onChange: (form: DecisionForm) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
@@ -2916,6 +2919,50 @@ function DecisionLab({
     decisionForm.method,
     decisionForm.path,
   );
+  const membersBySubjectId = useMemo(() => {
+    const memberMap = new Map<string, OrganizationMemberDto>();
+
+    for (const member of members) {
+      memberMap.set(member.user.id, member);
+    }
+
+    return memberMap;
+  }, [members]);
+  const membersByEmail = useMemo(() => {
+    const memberMap = new Map<string, OrganizationMemberDto>();
+
+    for (const member of members) {
+      const email = member.user.email.trim().toLowerCase();
+
+      if (email && !memberMap.has(email)) {
+        memberMap.set(email, member);
+      }
+    }
+
+    return memberMap;
+  }, [members]);
+  const resolvedSubjectMember =
+    membersBySubjectId.get(decisionForm.subjectId.trim()) ??
+    membersByEmail.get(decisionForm.subjectEmail.trim().toLowerCase()) ??
+    null;
+  const syncSubjectIdFromEmail = (email: string) => {
+    const member = membersByEmail.get(email.trim().toLowerCase());
+
+    onChange({
+      ...decisionForm,
+      subjectEmail: member?.user.email ?? email,
+      subjectId: member?.user.id ?? "",
+    });
+  };
+  const syncSubjectEmailFromId = (subjectId: string) => {
+    const member = membersBySubjectId.get(subjectId.trim());
+
+    onChange({
+      ...decisionForm,
+      subjectId,
+      subjectEmail: member?.user.email ?? "",
+    });
+  };
 
   return (
     <section className={panelClassName}>
@@ -2937,7 +2984,8 @@ function DecisionLab({
             <div>
               <p className={titleClassName}>Subject</p>
               <p className={copyClassName}>
-                Who is trying to perform the action.
+                Who is trying to perform the action. Known member email and id
+                values stay in sync.
               </p>
             </div>
             <Field>
@@ -2945,9 +2993,7 @@ function DecisionLab({
               <Input
                 id="subject-id"
                 value={decisionForm.subjectId}
-                onChange={(event) =>
-                  onChange({ ...decisionForm, subjectId: event.target.value })
-                }
+                onChange={(event) => syncSubjectEmailFromId(event.target.value)}
               />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -2986,14 +3032,28 @@ function DecisionLab({
                   type="email"
                   value={decisionForm.subjectEmail}
                   onChange={(event) =>
-                    onChange({
-                      ...decisionForm,
-                      subjectEmail: event.target.value,
-                    })
+                    syncSubjectIdFromEmail(event.target.value)
                   }
                 />
               </Field>
             </div>
+            {resolvedSubjectMember ? (
+              <Alert>
+                <UserRoundIcon />
+                <AlertTitle>Matched workspace member</AlertTitle>
+                <AlertDescription>
+                  <span className="flex flex-col gap-1">
+                    <span>
+                      {getMemberDisplayName(resolvedSubjectMember)} |{" "}
+                      {resolvedSubjectMember.user.email}
+                    </span>
+                    <code className="break-all rounded-lg bg-muted px-3 py-2 text-xs">
+                      subject id {resolvedSubjectMember.user.id}
+                    </code>
+                  </span>
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <Field>
               <FieldLabel htmlFor="subject-attributes">
                 Subject attributes
