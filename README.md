@@ -383,6 +383,8 @@ Create a new service client and revoke the old one. Gatekeeper stores only token
 | Document                                                          | Description                                           |
 | ----------------------------------------------------------------- | ----------------------------------------------------- |
 | [Architecture](docs/architecture.md)                              | Package responsibilities, data flow, design decisions |
+| [Interview Readiness Plan](docs/interview-readiness-plan.md)      | Study order, demo script, and interview preparation   |
+| [Interview Revision Notes](docs/interview-revision-notes.md)      | Concepts, flows, code map, and answer templates       |
 | [Getting Started](docs/getting-started.md)                        | Full local setup details                              |
 | [Packages Reference](docs/packages.md)                            | Workspace package responsibilities                    |
 | [Observability](docs/observability.md)                            | Grafana, Prometheus, Loki, Tempo usage                |
